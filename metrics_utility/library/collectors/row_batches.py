@@ -26,5 +26,11 @@ class RowBatchOutput:
             cursor.execute(query, params)
             fetch = partial(cursor.fetchmany, self.batch_size)
             first = fetch()  # Some server cursors populate description on the first fetch.
+            self.description = cursor.description  # Native type OIDs, including when the result is empty.
             columns = tuple(column[0] for column in cursor.description)
             yield columns, chain((first,), iter(fetch, [])) if first else iter(())
+
+    def sql_keyset(self, db, build_page, next_marker, page_size=10000):
+        """Stream the unbounded, ordered query using one PostgreSQL server cursor."""
+        query, params = build_page(None, None)
+        return self.sql(db, query, params)
