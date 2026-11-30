@@ -28,7 +28,7 @@ class ExtractorS3(Base):
 
         Args:
             date: :class:`datetime.date` identifying the day partition in S3.
-            collections: Required collector names to extract from each archive.
+            collections: Required collector names passed to archive selection.
             optional: List of additional collector names to include if present.
 
         Yields:
@@ -55,11 +55,10 @@ class ExtractorS3(Base):
 
         Args:
             date: :class:`datetime.date` used to construct the S3 prefix.
-            collections: Requested collector names, or None for all.
+            collections: Requested collector names passed to archive selection, or None for all.
 
         Returns:
-            Candidate archive keys. A filename alone cannot identify every
-            collection in a mixed archive.
+            Candidate ``.tar.gz`` archive keys.
         """
         prefix = self.get_path_prefix(date)
         paths = self.s3_handler.list_files(prefix)

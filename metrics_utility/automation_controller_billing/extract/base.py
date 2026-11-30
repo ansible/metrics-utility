@@ -6,7 +6,6 @@ import tarfile
 
 import pandas as pd
 
-from metrics_utility.exceptions import MetricsException
 from metrics_utility.logger import logger
 
 
@@ -189,23 +188,23 @@ class Base:
         return bool(set(sheet_options) & set(sheets_required))
 
     def filter_tarball_paths(self, paths, collections):
-        """Skip partition markers and archive checksums, preserving candidate order.
+        """Return ``.tar.gz`` archive paths, preserving candidate order.
 
-        Package.make_tgz names a mixed archive after its last collection. Even a
-        recognized suffix cannot rule out other collections inside the archive.
-        S3 also supports renamed archives without a standard extension.
-
-        Raises:
-            :exc:`~metrics_utility.exceptions.MetricsException`: If
-                ``'data_collection_status'`` or ``'config'`` is in *collections*
-                (these are never used as tarball name filters).
+        The *collections* argument is retained for the extractor interface.
+        Filename-based collector selection is an optional optimization layered
+        on top of this archive-candidate filter.
         """
-        if collections is not None:
-            for key in ('data_collection_status', 'config'):
-                if key in collections:
-                    raise MetricsException(f'{key} is not a valid tarball name filter')
+        filtered_paths = []
 
-        return [path for path in paths if os.path.basename(path) not in ('', '_SUCCESS') and not path.endswith('.tar.gz.sha256')]
+        for path in paths:
+            basename = os.path.basename(path)
+            # S3 may list folder markers alongside archive keys.
+            if basename == '' or not basename.endswith('.tar.gz'):
+                continue
+
+            filtered_paths.append(path)
+
+        return filtered_paths
 
 
 def _write_member(member_path, file_obj, max_size, total_extracted_size):

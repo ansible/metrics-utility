@@ -17,7 +17,7 @@ class ExtractorDirectory(Base):
 
         Args:
             date: :class:`datetime.date` identifying the day partition to read.
-            collections: Required collector names to extract from each archive.
+            collections: Required collector names passed to archive selection.
             optional: List of additional collector names to include if present.
 
         Yields:
@@ -43,11 +43,10 @@ class ExtractorDirectory(Base):
 
         Args:
             date: :class:`datetime.date` used to construct the partition path.
-            collections: Requested collector names, or None for all.
+            collections: Requested collector names passed to archive selection, or None for all.
 
         Returns:
-            Candidate paths. A filename alone cannot identify every collection
-            in a mixed archive.
+            Candidate ``.tar.gz`` archive paths.
         """
         prefix = self.get_path_prefix(date)
 
