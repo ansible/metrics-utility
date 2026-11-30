@@ -58,6 +58,7 @@ def test_mssql_event_window_uses_naive_database_timestamps_as_utc(non_utc_timezo
         db=Database(),
         since=datetime.datetime(2026, 10, 9, 7, tzinfo=eastern),
         until=datetime.datetime(2026, 10, 9, 8, tzinfo=eastern),
+        job_limit=1_000,  # sampling is opt-in since the unsampled default; pass explicitly to exercise it
         output=Output(),
     ).gather()
 

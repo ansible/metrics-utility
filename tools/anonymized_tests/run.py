@@ -92,9 +92,9 @@ from metrics_utility.library.storage.segment import StorageSegment  # noqa: E402
 # Constants
 # ---------------------------------------------------------------------------
 
-# Defaults mirror METRICS_SERVICE_JOBEVENT_ROW_LIMIT / _JOBS_PER_BATCH in metrics-service / collector.
-DEFAULT_JOBEVENT_ROW_LIMIT = 200_000
-DEFAULT_JOBEVENT_JOB_LIMIT = 1_000
+# Zero disables sampling; positive values are an explicit diagnostic choice.
+DEFAULT_JOBEVENT_ROW_LIMIT = 0
+DEFAULT_JOBEVENT_JOB_LIMIT = 0
 
 DEFAULT_SINCE = datetime(2025, 6, 13, 0, 0, 0, tzinfo=UTC)
 DEFAULT_UNTIL = datetime(2025, 6, 14, 0, 0, 0, tzinfo=UTC)
@@ -269,11 +269,7 @@ def phase1_hourly(
             prepare_elapsed = time.time() - t0
             timing[collector_name]['prepare'] += prepare_elapsed
 
-            note = (
-                f'row limit reached ({row_limit:,})'
-                if collector_name == 'main_jobevent_service' and row_limit is not None and rows >= row_limit
-                else ''
-            )
+            note = f'row limit reached ({row_limit:,})' if collector_name == 'main_jobevent_service' and row_limit and rows >= row_limit else ''
             row = (
                 f'  {collector_name:<{COL_NAME}}  {rows:>{COL_ROWS},}'
                 f'  {fmt_time(collect_elapsed):>{COL_TIME}}  {fmt_time(prepare_elapsed):>{COL_TIME}}  {note}'
@@ -580,14 +576,14 @@ def main():
         type=int,
         default=DEFAULT_JOBEVENT_ROW_LIMIT,
         metavar='N',
-        help=f'Max event rows fetched per hourly window (default: {DEFAULT_JOBEVENT_ROW_LIMIT:,})',
+        help='Optional event sample per hourly window (default: unlimited)',
     )
     parser.add_argument(
         '--max-jobs',
         type=int,
         default=DEFAULT_JOBEVENT_JOB_LIMIT,
         metavar='N',
-        help=f'Max finished jobs processed per hourly window (default: {DEFAULT_JOBEVENT_JOB_LIMIT:,})',
+        help='Optional finished-job sample per hourly window (default: unlimited)',
     )
     args = parser.parse_args()
 
@@ -614,8 +610,8 @@ def main():
     print(f'Hours     : {len(intervals)}')
     print(f'Events    : {"enabled" if collect_events else "disabled (--no-events)"}')
     if collect_events:
-        print(f'Max events: {row_limit:,} rows per hour  (--max-events)')
-        print(f'Max jobs  : {job_limit:,} jobs per hour   (--max-jobs)')
+        print(f'Max events: {row_limit or "unlimited"} per hour  (--max-events)')
+        print(f'Max jobs  : {job_limit or "unlimited"} per hour  (--max-jobs)')
 
     db = connection
 
