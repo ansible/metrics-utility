@@ -10,8 +10,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from metrics_utility.automation_controller_billing.extract.base import Base, _safe_extract
+from metrics_utility.automation_controller_billing.extract.base import (
+    _COLLECTION_TARBALL_RE,
+    _COLLECTOR_TARBALL_NAMES,
+    _LEGACY_TARBALL_RE,
+    Base,
+    _safe_extract,
+)
 from metrics_utility.automation_controller_billing.extract.extractor_s3 import ExtractorS3
+from metrics_utility.exceptions import MetricsException
+from metrics_utility.management.validation import VALID_COLLECTORS
 
 
 # ---------------------------------------------------------------------------
@@ -126,21 +134,55 @@ class TestFilterTarballPaths:
     def _ext(self):
         return _make_extractor()
 
+    def test_data_collection_status_raises(self):
+        with pytest.raises(MetricsException):
+            self._ext().filter_tarball_paths(['/d/file.tar.gz'], ['data_collection_status'])
+
+    def test_config_raises(self):
+        with pytest.raises(MetricsException):
+            self._ext().filter_tarball_paths(['/d/file.tar.gz'], ['config'])
+
     def test_empty_paths_returns_empty_list(self):
         ext = self._ext()
         assert ext.filter_tarball_paths([], ['main_host']) == []
 
-    @pytest.mark.parametrize('collections', [None, [], ['main_host']])
-    def test_filters_archive_candidates_without_name_filter(self, collections):
+    @pytest.mark.parametrize(
+        ('collections', 'retained'),
+        [
+            (
+                None,
+                [
+                    '/data/uuid-0.tar.gz',
+                    '/data/uuid-1-job_host_summary.tar.gz',
+                    '/data/uuid-2-main_host.tar.gz',
+                    '/data/controller-2026-backup.tar.gz',
+                    '/data/uuid-1-unknown.tar.gz',
+                    '/data/uuid-1-config.tar.gz',
+                ],
+            ),
+            (
+                [],
+                [
+                    '/data/uuid-0.tar.gz',
+                    '/data/controller-2026-backup.tar.gz',
+                    '/data/uuid-1-unknown.tar.gz',
+                    '/data/uuid-1-config.tar.gz',
+                ],
+            ),
+            (
+                ['main_host'],
+                [
+                    '/data/uuid-0.tar.gz',
+                    '/data/uuid-2-main_host.tar.gz',
+                    '/data/controller-2026-backup.tar.gz',
+                    '/data/uuid-1-unknown.tar.gz',
+                    '/data/uuid-1-config.tar.gz',
+                ],
+            ),
+        ],
+    )
+    def test_filters_archive_candidates(self, collections, retained):
         # Partitions can contain unrelated objects; only .tar.gz keys are archive candidates.
-        retained = [
-            '/data/uuid-0.tar.gz',
-            '/data/uuid-1-job_host_summary.tar.gz',
-            '/data/uuid-2-main_host.tar.gz',
-            '/data/controller-2026-backup.tar.gz',
-            '/data/uuid-1-unknown.tar.gz',
-            '/data/uuid-1-config.tar.gz',
-        ]
         paths = [
             '/data/',
             '/data/uuid-0.tar.gz',
@@ -159,7 +201,14 @@ class TestFilterTarballPaths:
         paths.extend(['/data/_SUCCESS', '/data/archive.tar.gz.sha256'])
         assert self._ext().filter_tarball_paths(paths, collections) == retained
 
-    def test_s3_downloads_archives_but_not_unrelated_objects(self, monkeypatch):
+    def test_known_collector_suffixes_match_validation(self):
+        assert _COLLECTOR_TARBALL_NAMES - {'job_host_summary'} == set(VALID_COLLECTORS)
+
+    def test_tarball_suffix_patterns_are_literal(self):
+        assert _LEGACY_TARBALL_RE.search('uuid-0XtarXgz') is None
+        assert _COLLECTION_TARBALL_RE.search('uuid-0-main_hostXtarXgz') is None
+
+    def test_known_unrequested_s3_archive_is_not_downloaded(self, monkeypatch):
         storage = Mock()
         other_archive = 'data/uuid-0-main_jobevent.tar.gz'
         requested_archive = 'data/uuid-0-main_host.tar.gz'
@@ -185,7 +234,27 @@ class TestFilterTarballPaths:
 
         list(extractor.iter_batches(datetime.date(2026, 1, 1), ['main_host'], ['config', 'data_collection_status']))
 
-        assert [call.args[0] for call in storage.download_file.call_args_list] == [other_archive, requested_archive]
+        assert [call.args[0] for call in storage.download_file.call_args_list] == [requested_archive]
+
+    def test_optional_collector_archive_is_downloaded(self, monkeypatch):
+        storage = Mock()
+        optional_archive = 'data/uuid-0-main_jobevent.tar.gz'
+        requested_archive = 'data/uuid-0-main_host.tar.gz'
+        storage.list_files.return_value = [optional_archive, requested_archive]
+        storage.download_file.side_effect = lambda _key, dest: _make_tarball(
+            dest,
+            [
+                ('main_host.csv', 'host_name\nexample\n'),
+                ('main_jobevent.csv', 'job_id\n1\n'),
+                ('config.json', '{"install_uuid":"abc"}'),
+            ],
+        )
+        monkeypatch.setattr('metrics_utility.automation_controller_billing.extract.extractor_s3.S3Handler', lambda params: storage)
+        extractor = ExtractorS3({'ship_path': '/data'})
+
+        list(extractor.iter_batches(datetime.date(2026, 1, 1), ['main_host'], ['main_jobevent']))
+
+        assert [call.args[0] for call in storage.download_file.call_args_list] == [optional_archive, requested_archive]
 
     def test_s3_reads_requested_rows_from_unknown_archive_name(self, monkeypatch):
         archive = 'data/controller-2026-backup.tar.gz'

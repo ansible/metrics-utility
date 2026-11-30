@@ -17,7 +17,7 @@ class ExtractorDirectory(Base):
 
         Args:
             date: :class:`datetime.date` identifying the day partition to read.
-            collections: Required collector names passed to archive selection.
+            collections: Required collector names used to filter archive names.
             optional: List of additional collector names to include if present.
 
         Yields:
@@ -25,7 +25,7 @@ class ExtractorDirectory(Base):
         """
         # Read tarball in memory in batches
         logger.debug(f'{self.LOG_PREFIX} Processing {date}')
-        paths = self.fetch_partition_paths(date, collections)
+        paths = self.fetch_partition_paths(date, collections, optional)
 
         for path in paths:
             if not path.endswith('.tar.gz'):
@@ -38,15 +38,16 @@ class ExtractorDirectory(Base):
                 except Exception as e:
                     logger.exception(f'{self.LOG_PREFIX} ERROR: Extracting {path} failed with {e}')
 
-    def fetch_partition_paths(self, date, collections):
+    def fetch_partition_paths(self, date, collections, optional=None):
         """Return filtered paths to all tarballs in the date partition directory.
 
         Args:
             date: :class:`datetime.date` used to construct the partition path.
-            collections: Requested collector names passed to archive selection, or None for all.
+            collections: Requested collector names used to filter archive names, or None for all.
+            optional: Additional collector names used to filter archive names.
 
         Returns:
-            Candidate ``.tar.gz`` archive paths.
+            ``.tar.gz`` archive paths with known-unrequested collectors removed.
         """
         prefix = self.get_path_prefix(date)
 
@@ -55,4 +56,4 @@ class ExtractorDirectory(Base):
         except FileNotFoundError:
             paths = []
 
-        return self.filter_tarball_paths(paths, collections)
+        return self.filter_tarball_paths(paths, collections, optional)
