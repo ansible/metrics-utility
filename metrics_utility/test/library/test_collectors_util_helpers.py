@@ -1,6 +1,6 @@
 """Test suite for collector utility helper functions."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -358,6 +358,17 @@ class TestDateWhere:
         result = date_where('date_field', None, None)
 
         assert result == 'true'
+
+    def test_sql_server_empty_window_uses_a_valid_predicate(self):
+        assert date_where('date_field', None, None, vendor='microsoft') == '1=1'
+
+    def test_sql_server_window_is_normalized_to_utc(self):
+        eastern = timezone(timedelta(hours=-5))
+        since = datetime(2026, 10, 9, 7, tzinfo=eastern)
+        until = datetime(2026, 10, 9, 8, tzinfo=eastern)
+        assert date_where('finished', since, until, vendor='microsoft') == (
+            "( finished >= '2026-10-09T12:00:00+00:00' AND finished < '2026-10-09T13:00:00+00:00' )"
+        )
 
     def test_rejects_naive_since(self):
         with pytest.raises(ValueError, match='since must be timezone-aware'):

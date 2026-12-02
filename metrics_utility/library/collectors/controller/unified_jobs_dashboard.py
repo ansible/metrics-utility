@@ -1,5 +1,7 @@
 """Collector for unified_jobs extended with dashboard-specific fields."""
 
+import json
+
 from ..util import DataframeOutput, as_int, as_int_list, collector, date_where
 
 
@@ -38,8 +40,10 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             *job_ids* is a string, bytes (``bytes``, ``bytearray``, ``memoryview``), a mapping, a DataFrame, not
             iterable, or contains a value that is not an integer in the bigint range.
     """
+    is_mssql = getattr(db, 'vendor', None) == 'microsoft'
     id_where = ''
     limit = ''
+    top = ''
     params = None
     if after_id is not None:
         after_id = as_int(after_id, 'after_id')
@@ -47,15 +51,33 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
     if batch_size is not None:
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
             raise ValueError(f'batch_size must be a positive integer, got {batch_size!r}')
-        limit = f'LIMIT {batch_size}'
+        if is_mssql:
+            top = f' TOP ({batch_size})'
+        else:
+            limit = f'LIMIT {batch_size}'
+
     if job_ids is not None:
-        # With job_ids the query is executed with bound parameters, so psycopg parses every '%' in it as a
-        # placeholder: a literal '%' (e.g. in a LIKE pattern) must be written as '%%'.
-        params = [as_int_list(job_ids, 'job_ids')]
-        id_where += ' AND main_unifiedjob.id = ANY(%s::bigint[])'
+        ids = as_int_list(job_ids, 'job_ids')
+        if is_mssql:
+            # One JSON parameter avoids SQL Server's 2100-parameter limit, including for empty lists.
+            params = [json.dumps(ids)]
+            id_where += ' AND main_unifiedjob.id IN (SELECT CAST([value] AS BIGINT) FROM OPENJSON(%s))'
+        else:
+            # psycopg parses '%' in a parameterized query, so literal percent signs must be escaped as '%%'.
+            params = [ids]
+            id_where += ' AND main_unifiedjob.id = ANY(%s::bigint[])'
+
+    date_filter = date_where('main_unifiedjob.finished', since, until, vendor=getattr(db, 'vendor', None))
+    launch_filter = "main_unifiedjob.launch_type IN ('manual', 'relaunch')"
+    label_value = 'l.label_id::text'
+    if is_mssql:
+        # SQL Server compares strings after padding trailing spaces; the suffix
+        # preserves the PostgreSQL launch-type semantics for those values.
+        launch_filter = "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')"
+        label_value = 'CAST(l.label_id AS NVARCHAR(MAX))'
 
     query = f"""
-        SELECT
+        SELECT{top}
             main_unifiedjob.id,
             main_unifiedjob.polymorphic_ctype_id,
             django_content_type.model,
@@ -88,11 +110,11 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             main_project.scm_type,
             main_project.unifiedjobtemplate_ptr_id AS project_id,
             ujp.name AS project_name,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.id ELSE NULL END AS launched_by_id,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.username ELSE NULL END AS launched_by_username,
-            (SELECT STRING_AGG(l.label_id::text, ',')
+            (SELECT STRING_AGG({label_value}, ',')
              FROM main_unifiedjob_labels l
              WHERE l.unifiedjob_id = main_unifiedjob.id) AS label_ids,
             (SELECT COUNT(*)
@@ -109,7 +131,7 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
         LEFT JOIN main_unifiedjobtemplate AS ujp ON ujp.id = main_project.unifiedjobtemplate_ptr_id
         LEFT JOIN auth_user ON auth_user.id = main_unifiedjob.created_by_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
+            {date_filter}
             {id_where}
         ORDER BY main_unifiedjob.id ASC
         {limit}

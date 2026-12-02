@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 from metrics_utility.event_types import RUNNER_EVENTS
 from metrics_utility.logger import logger
@@ -109,12 +109,80 @@ def _build_job_created_ranges(jobs):
     return ranges
 
 
-def _build_timestamp_where(ranges):
+def _build_timestamp_where(ranges, *, vendor=None):
     """Build a SQL OR-clause for partition pruning from a list of hour ranges."""
     if not ranges:
-        return 'FALSE'
+        return '1=0' if vendor == 'microsoft' else 'FALSE'
+    if vendor == 'microsoft':
+        # SQL Server datetime2 values are returned as naive UTC, not local time.
+        ranges = [
+            tuple(value.replace(tzinfo=UTC) if value.utcoffset() is None else value.astimezone(UTC) for value in (start, end))
+            for start, end in ranges
+        ]
+        return ' OR '.join(f"(e.job_created >= '{start.isoformat()}' AND e.job_created < '{end.isoformat()}')" for start, end in ranges)
     clauses = [f"(e.job_created >= '{rs.isoformat()}'::timestamptz AND e.job_created < '{re.isoformat()}'::timestamptz)" for rs, re in ranges]
     return ' OR '.join(clauses)
+
+
+def _mssql_event_query(where_clause, row_limit):
+    """Build the SQL Server equivalent of the event projection."""
+    top = f'TOP ({row_limit}) ' if row_limit is not None else ''
+    truthy = "'true','t','y','1','yes','on'"
+    falsy = "'false','f','n','0','no','off'"
+    return f"""
+        SELECT {top}
+            e.id, e.created, e.modified, e.job_created,
+            uj.finished AS job_finished, uj.ansible_version,
+            e.uuid, e.parent_uuid, e.event,
+            ed.task_action, ed.resolved_action, ed.resolved_role, ed.duration,
+            CONVERT(datetimeoffset, ed.start_value) AS start,
+            CONVERT(datetimeoffset, ed.end_value) AS [end],
+            ed.task_uuid,
+            COALESCE(
+                CASE WHEN LOWER(LTRIM(RTRIM(ed.ignore_errors))) IN ({truthy}) THEN CAST(1 AS bit)
+                     WHEN LOWER(LTRIM(RTRIM(ed.ignore_errors))) IN ({falsy}) THEN CAST(0 AS bit) END,
+                CASE WHEN LOWER(LTRIM(RTRIM(ed.item_ignore_errors))) IN ({truthy}) THEN CAST(1 AS bit)
+                     WHEN LOWER(LTRIM(RTRIM(ed.item_ignore_errors))) IN ({falsy}) THEN CAST(0 AS bit) END,
+                CAST(0 AS bit)
+            ) AS ignore_errors,
+            e.failed, e.changed, e.playbook, e.play, e.task, e.role,
+            e.job_id AS job_remote_id, e.job_id,
+            e.host_id AS host_remote_id, e.host_id, e.host_name,
+            CASE warning_data.[type]
+                WHEN 0 THEN N'null'
+                WHEN 1 THEN N'"' + STRING_ESCAPE(warning_data.[value], 'json') + N'"'
+                ELSE warning_data.[value]
+            END AS warnings,
+            CASE deprecation_data.[type]
+                WHEN 0 THEN N'null'
+                WHEN 1 THEN N'"' + STRING_ESCAPE(deprecation_data.[value], 'json') + N'"'
+                ELSE deprecation_data.[value]
+            END AS deprecations,
+            DATALENGTH(CONVERT(varchar(max), e.event_data COLLATE Latin1_General_100_BIN2_UTF8)) AS event_data_length,
+            uj.failed AS job_failed, uj.started AS job_started
+        FROM main_jobevent e
+        OUTER APPLY OPENJSON(REPLACE(CAST(e.event_data AS nvarchar(max)), '\\u', '\\u005cu'))
+        WITH (
+            task_action nvarchar(max) '$.task_action',
+            resolved_action nvarchar(max) '$.resolved_action',
+            resolved_role nvarchar(max) '$.resolved_role',
+            duration nvarchar(max) '$.duration',
+            start_value nvarchar(max) '$.start',
+            end_value nvarchar(max) '$.end',
+            task_uuid nvarchar(max) '$.task_uuid',
+            ignore_errors nvarchar(max) '$.ignore_errors',
+            item_ignore_errors nvarchar(max) '$.res._ansible_ignore_errors',
+            res nvarchar(max) '$.res' AS JSON
+        ) AS ed
+        OUTER APPLY (
+            SELECT TOP (1) [value], [type] FROM OPENJSON(ed.res) WHERE [key] = N'warnings'
+        ) AS warning_data
+        OUTER APPLY (
+            SELECT TOP (1) [value], [type] FROM OPENJSON(ed.res) WHERE [key] = N'deprecations'
+        ) AS deprecation_data
+        LEFT JOIN main_unifiedjob uj ON uj.id = e.job_id
+        WHERE {where_clause}
+    """
 
 
 @collector
@@ -140,8 +208,15 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
           AND uj.finished < %(until)s
     """
 
+    vendor = getattr(db, 'vendor', None)
+    if vendor == 'microsoft':
+        jobs_query = jobs_query.replace('%(since)s', '%s').replace('%(until)s', '%s')
+        job_params = [value.astimezone(UTC) if value is not None else None for value in (since, until)]
+    else:
+        job_params = {'since': since, 'until': until}
+
     with db.cursor() as cursor:
-        cursor.execute(jobs_query, {'since': since, 'until': until})
+        cursor.execute(jobs_query, job_params)
         all_jobs = cursor.fetchall()
 
     # Select jobs prioritising dense job_created partitions to minimise the
@@ -159,10 +234,10 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
 
     # Build event query filters
     job_ids_set = {job_id for job_id, _ in jobs}
-    job_id_where_clause = f'e.job_id IN ({",".join(str(j) for j in job_ids_set)})' if job_ids_set else 'FALSE'
+    job_id_where_clause = f'e.job_id IN ({",".join(str(j) for j in job_ids_set)})' if job_ids_set else ('1=0' if vendor == 'microsoft' else 'FALSE')
 
     ranges = _build_job_created_ranges(jobs)
-    timestamp_where_clause = _build_timestamp_where(ranges)
+    timestamp_where_clause = _build_timestamp_where(ranges, vendor=vendor)
 
     event_types_str = ','.join(f"'{e}'" for e in _RELEVANT_EVENTS)
     where_clause = f'({timestamp_where_clause}) AND ({job_id_where_clause}) AND (e.event IN ({event_types_str}))'
@@ -241,6 +316,9 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
         WHERE {where_clause}
         {limit_clause}
     """
+
+    if vendor == 'microsoft':
+        query = _mssql_event_query(where_clause, row_limit)
 
     df = output.sql(db, query)
 

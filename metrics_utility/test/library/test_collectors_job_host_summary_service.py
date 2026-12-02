@@ -1,10 +1,20 @@
 import datetime
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
 from metrics_utility.library.collectors.controller.job_host_summary_service import job_host_summary_service
+
+
+def test_sql_server_supports_unbounded_summary_collection():
+    class QueryOutput:
+        def sql(self, db, query, params=None):
+            return query
+
+    query = job_host_summary_service(db=SimpleNamespace(vendor='microsoft'), output=QueryOutput()).gather()
+    assert 'WHERE 1=1' in query
 
 
 def test_job_host_summary_service_basic():

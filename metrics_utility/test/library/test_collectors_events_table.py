@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -58,3 +59,25 @@ def test_events_table_uses_direct_modified_exclusive_inclusive_window(copy_table
     assert 'playbook_on_stats' in query
     assert 'warnings' in query
     assert 'deprecations' in query
+
+
+def test_sql_server_events_use_json_projection_and_exclude_artifacts():
+    class QueryOutput:
+        def sql(self, db, query, params=None):
+            return query
+
+    query = events_table(db=SimpleNamespace(vendor='microsoft'), since=SINCE, until=UNTIL, output=QueryOutput()).gather()
+    assert 'OPENJSON' in query
+    assert "CONCAT(properties.[key], N'.') <> N'artifact_data.'" in query
+    assert '::jsonb' not in query
+    assert 'jsonb_to_record' not in query
+
+
+def test_sql_server_events_restore_postgresql_json_value_shapes():
+    class Output:
+        def sql(self, db, query, params=None):
+            return pd.DataFrame({'warnings': ['["one"]', '"scalar"', 'null', None], 'deprecations': ['[]'] * 4})
+
+    result = events_table(db=SimpleNamespace(vendor='microsoft'), since=SINCE, until=UNTIL, output=Output()).gather()
+    assert result['warnings'].tolist() == [['one'], 'scalar', None, None]
+    assert result['deprecations'].tolist() == [[], [], [], []]

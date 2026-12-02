@@ -57,4 +57,37 @@ def table_metadata(*, db=None, output=DataframeOutput()):
           AND c.relkind = 'r'
     """
 
+    if getattr(db, 'vendor', None) == 'microsoft':
+        # Use catalog views visible to a table reader, without server-wide
+        # performance-state permissions. Allocation pages are reserved bytes.
+        query = """
+            WITH row_counts AS (
+                SELECT object_id, SUM(CONVERT(bigint, rows)) AS estimated_row_count
+                FROM sys.partitions
+                WHERE index_id IN (0, 1)
+                GROUP BY object_id
+            ), size_counts AS (
+                SELECT p.object_id,
+                    SUM(CONVERT(bigint, a.total_pages)) * 8192 AS total_size_bytes,
+                    SUM(CASE WHEN p.index_id IN (0, 1) THEN CONVERT(bigint, a.total_pages) ELSE 0 END) * 8192 AS table_size_bytes,
+                    SUM(CASE WHEN p.index_id > 1 THEN CONVERT(bigint, a.total_pages) ELSE 0 END) * 8192 AS indexes_size_bytes
+                FROM sys.partitions p
+                LEFT JOIN sys.allocation_units a ON
+                    (a.type IN (1, 3) AND a.container_id = p.hobt_id)
+                    OR (a.type = 2 AND a.container_id = p.partition_id)
+                GROUP BY p.object_id
+            )
+            SELECT SCHEMA_NAME(t.schema_id) AS schemaname, t.name AS tablename,
+                COALESCE(r.estimated_row_count, 0) AS estimated_row_count,
+                COALESCE(s.total_size_bytes, 0) AS total_size_bytes,
+                COALESCE(s.table_size_bytes, 0) AS table_size_bytes,
+                COALESCE(s.indexes_size_bytes, 0) AS indexes_size_bytes
+            FROM sys.tables t
+            LEFT JOIN row_counts r ON r.object_id = t.object_id
+            LEFT JOIN size_counts s ON s.object_id = t.object_id
+            WHERE SCHEMA_NAME(t.schema_id) = 'dbo'
+                AND t.name IN ('main_jobevent', 'main_unifiedjob', 'main_jobhostsummary')
+            ORDER BY CASE t.name WHEN 'main_jobevent' THEN 0 WHEN 'main_unifiedjob' THEN 1 ELSE 2 END
+        """
+
     return output.sql(db, query)
