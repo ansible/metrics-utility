@@ -35,8 +35,10 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
     Raises:
         ValueError: If *batch_size* is not a positive integer, or *after_id* is not an integer.
     """
+    is_mssql = getattr(db, 'vendor', None) == 'microsoft'
     id_where = ''
     limit = ''
+    top = ''
     if after_id is not None:
         if isinstance(after_id, bool):
             raise ValueError(f'after_id must be an integer, got {after_id!r}')
@@ -49,10 +51,22 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
     if batch_size is not None:
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
             raise ValueError(f'batch_size must be a positive integer, got {batch_size!r}')
-        limit = f'LIMIT {batch_size}'
+        if is_mssql:
+            top = f' TOP ({batch_size})'
+        else:
+            limit = f'LIMIT {batch_size}'
+
+    date_filter = date_where('main_unifiedjob.finished', since, until, vendor=getattr(db, 'vendor', None))
+    launch_filter = "main_unifiedjob.launch_type IN ('manual', 'relaunch')"
+    label_value = 'l.label_id::text'
+    if is_mssql:
+        # SQL Server compares strings after padding trailing spaces; the suffix
+        # preserves the PostgreSQL launch-type semantics for those values.
+        launch_filter = "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')"
+        label_value = 'CAST(l.label_id AS NVARCHAR(MAX))'
 
     query = f"""
-        SELECT
+        SELECT{top}
             main_unifiedjob.id,
             main_unifiedjob.polymorphic_ctype_id,
             django_content_type.model,
@@ -85,11 +99,11 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             main_project.scm_type,
             main_project.unifiedjobtemplate_ptr_id AS project_id,
             ujp.name AS project_name,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.id ELSE NULL END AS launched_by_id,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.username ELSE NULL END AS launched_by_username,
-            (SELECT STRING_AGG(l.label_id::text, ',')
+            (SELECT STRING_AGG({label_value}, ',')
              FROM main_unifiedjob_labels l
              WHERE l.unifiedjob_id = main_unifiedjob.id) AS label_ids,
             (SELECT COUNT(*)
@@ -106,7 +120,7 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
         LEFT JOIN main_unifiedjobtemplate AS ujp ON ujp.id = main_project.unifiedjobtemplate_ptr_id
         LEFT JOIN auth_user ON auth_user.id = main_unifiedjob.created_by_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
+            {date_filter}
             {id_where}
         ORDER BY main_unifiedjob.id ASC
         {limit}

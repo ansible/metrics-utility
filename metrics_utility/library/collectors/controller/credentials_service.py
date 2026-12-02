@@ -16,6 +16,8 @@ def credentials_service(*, db=None, since=None, until=None, output=DataframeOutp
     Returns:
         pandas DataFrame with a ``credential_type`` column, or list of CSV paths.
     """
+    vendor = getattr(db, 'vendor', None)
+    managed = '1' if vendor == 'microsoft' else 'true'
     query = f"""
         SELECT DISTINCT
             main_credentialtype.name as credential_type
@@ -24,8 +26,8 @@ def credentials_service(*, db=None, since=None, until=None, output=DataframeOutp
         JOIN main_credential ON main_credential.id = main_unifiedjob_credentials.credential_id
         JOIN main_credentialtype ON main_credentialtype.id = main_credential.credential_type_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
-            AND main_credentialtype.managed = true
+            {date_where('main_unifiedjob.finished', since, until, vendor=vendor)}
+            AND main_credentialtype.managed = {managed}
     """
 
     return output.sql(db, query)

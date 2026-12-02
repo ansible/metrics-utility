@@ -170,6 +170,35 @@ def test_get_controller_settings():
     assert 'PENDO_TRACKING_STATE' in result
 
 
+def test_sql_server_settings_quote_reserved_key():
+    database = MagicMock()
+    database.vendor = 'microsoft'
+    cursor = database.cursor.return_value.__enter__.return_value
+
+    def execute(query, params):
+        if 'SELECT [key], value' not in query or 'WHERE [key] IN' not in query:
+            raise ValueError('SQL Server requires the key column to be quoted')
+        assert params == ['INSTALL_UUID']
+
+    cursor.execute.side_effect = execute
+    cursor.fetchall.return_value = [('INSTALL_UUID', '"fixture-uuid"')]
+    assert _get_controller_settings(database, ['INSTALL_UUID']) == {'INSTALL_UUID': 'fixture-uuid'}
+
+
+def test_sql_server_controller_version_uses_sql_server_syntax():
+    database = MagicMock()
+    database.vendor = 'microsoft'
+    cursor = database.cursor.return_value.__enter__.return_value
+
+    def execute(query):
+        if 'SELECT TOP (1)' not in query or 'enabled = 1' not in query or 'LIMIT' in query:
+            raise ValueError('unsupported SQL Server query')
+
+    cursor.execute.side_effect = execute
+    cursor.fetchone.return_value = ('4.5.0',)
+    assert _get_controller_version(database) == '4.5.0'
+
+
 def test_get_controller_settings_with_null_value():
     """Test _get_controller_settings handles NULL values."""
     mock_db = MagicMock()

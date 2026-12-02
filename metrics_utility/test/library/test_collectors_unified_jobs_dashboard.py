@@ -1,5 +1,6 @@
 import datetime
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -156,3 +157,34 @@ class TestUnifiedJobsDashboard:
         collector = unified_jobs_dashboard(db=self.mock_db, since=self.since, until=self.until, after_id=after_id)
         with pytest.raises(ValueError, match='after_id'):
             collector.gather()
+
+
+class QueryOutput:
+    """Return the actual query that would be executed by the database output."""
+
+    def sql(self, db, query, params=None):
+        return query
+
+
+def test_sql_server_dashboard_query_has_compatible_pagination_and_aggregates():
+    db = SimpleNamespace(vendor='microsoft')
+    query = unified_jobs_dashboard(db=db, after_id=41, batch_size=5, output=QueryOutput()).gather()
+
+    assert 'SELECT TOP (5)' in query
+    assert 'AND main_unifiedjob.id > 41' in query
+    assert 'STRING_AGG(CAST(l.label_id AS NVARCHAR(MAX))' in query
+    assert "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')" in query
+    assert '::text' not in query
+    assert 'LIMIT' not in query
+    assert '1=1' in query
+
+
+def test_sql_server_dashboard_converts_offset_boundaries_to_utc():
+    db = SimpleNamespace(vendor='microsoft')
+    eastern = datetime.timezone(datetime.timedelta(hours=-5))
+    since = datetime.datetime(2026, 10, 9, 7, tzinfo=eastern)
+    until = datetime.datetime(2026, 10, 9, 8, tzinfo=eastern)
+    query = unified_jobs_dashboard(db=db, since=since, until=until, output=QueryOutput()).gather()
+
+    assert "main_unifiedjob.finished >= '2026-10-09T12:00:00+00:00'" in query
+    assert "main_unifiedjob.finished < '2026-10-09T13:00:00+00:00'" in query

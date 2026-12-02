@@ -1,15 +1,15 @@
 """Collector for job_host_summary records from the Controller database."""
 
-from ..util import DataframeOutput, collector, date_where, ensure_functions
+from ..util import DataframeOutput, collector, date_where, host_functions_available
+from .host_variables import extract_host_variables
 
 
 @collector
 def job_host_summary(*, db=None, since=None, until=None, output=DataframeOutput()):
     """Collect job-host-summary records including hostname variable enrichment.
 
-    Installs custom PostgreSQL helper functions (``metrics_utility_parse_yaml_field``
-    and ``metrics_utility_is_valid_json``) before querying so that ``ansible_host``
-    can be extracted from host variables stored as YAML or JSON text.
+    Uses existing PostgreSQL helper functions when available, otherwise extracts
+    selected variables in memory without changing the Controller database.
 
     Args:
         db: Django database connection.
@@ -20,7 +20,30 @@ def job_host_summary(*, db=None, since=None, until=None, output=DataframeOutput(
     Returns:
         pandas DataFrame or list of CSV file paths depending on *output*.
     """
-    where = date_where('main_jobhostsummary.modified', since, until)
+    vendor = getattr(db, 'vendor', None)
+    where = date_where('main_jobhostsummary.modified', since, until, vendor=vendor)
+    mapped = vendor == 'microsoft' or not host_functions_available(db)
+    if mapped:
+        variables = """
+            NULL AS ansible_host_variable,
+            NULL AS ansible_connection_variable,
+            main_host.variables AS _host_variables
+        """
+        private_column = ', hosts_variables._host_variables'
+    else:
+        variables = """
+            CASE
+                WHEN (metrics_utility_is_valid_json(main_host.variables))
+                THEN main_host.variables::jsonb->>'ansible_host'
+                ELSE metrics_utility_parse_yaml_field(main_host.variables, 'ansible_host' )
+            END AS ansible_host_variable,
+            CASE
+                WHEN (metrics_utility_is_valid_json(main_host.variables))
+                THEN main_host.variables::jsonb->>'ansible_connection'
+                ELSE metrics_utility_parse_yaml_field(main_host.variables, 'ansible_connection' )
+            END AS ansible_connection_variable
+        """
+        private_column = ''
 
     # TODO: controler needs to have an index on main_jobhostsummary.modified
     query = f"""
@@ -33,16 +56,7 @@ def job_host_summary(*, db=None, since=None, until=None, output=DataframeOutput(
             hosts_variables AS (
                 SELECT
                     filtered_hosts.host_id,
-                    CASE
-                        WHEN (metrics_utility_is_valid_json(main_host.variables))
-                        THEN main_host.variables::jsonb->>'ansible_host'
-                        ELSE metrics_utility_parse_yaml_field(main_host.variables, 'ansible_host' )
-                    END AS ansible_host_variable,
-                    CASE
-                        WHEN (metrics_utility_is_valid_json(main_host.variables))
-                        THEN main_host.variables::jsonb->>'ansible_connection'
-                        ELSE metrics_utility_parse_yaml_field(main_host.variables, 'ansible_connection' )
-                    END AS ansible_connection_variable
+                    {variables}
                 FROM filtered_hosts
                 LEFT JOIN main_host ON main_host.id = filtered_hosts.host_id
             )
@@ -73,6 +87,7 @@ def job_host_summary(*, db=None, since=None, until=None, output=DataframeOutput(
             main_organization.name AS organization_name,
             main_unifiedjobtemplate_project.id AS project_remote_id,
             main_unifiedjobtemplate_project.name AS project_name
+            {private_column}
         FROM main_jobhostsummary
         -- connect to main_job, that has connections into inventory and project
         LEFT JOIN main_job ON main_jobhostsummary.job_id = main_job.unifiedjob_ptr_id
@@ -90,6 +105,14 @@ def job_host_summary(*, db=None, since=None, until=None, output=DataframeOutput(
         ORDER BY main_jobhostsummary.modified ASC
     """
 
-    # ensure_functions writes to DB, cannot be used in service (readonly DB)
-    ensure_functions(db)
+    if mapped:
+
+        def map_row(row):
+            values = extract_host_variables(row['_host_variables'], ('ansible_host', 'ansible_connection'))
+            row['ansible_host_variable'] = values['ansible_host']
+            row['ansible_connection_variable'] = values['ansible_connection']
+            return row
+
+        return output.sql_mapped(db, query, map_row, private_columns=('_host_variables',))
+
     return output.sql(db, query)
