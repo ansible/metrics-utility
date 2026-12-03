@@ -2278,6 +2278,7 @@ CREATE TABLE public.main_instance (
     node_state character varying(16) NOT NULL,
     health_check_started timestamp with time zone,
     managed boolean NOT NULL,
+    departed_at timestamp with time zone,
     CONSTRAINT main_instance_capacity_check CHECK ((capacity >= 0))
 );
 
@@ -7418,6 +7419,12 @@ CREATE INDEX main_adhoccommandevent_ad_hoc_command_id_start__6e575dd7_idx ON pub
 CREATE INDEX main_adhoccommandevent_ad_hoc_command_id_uuid_f1fab1c8_idx ON public._unpartitioned_main_adhoccommandevent USING btree (ad_hoc_command_id, uuid);
 
 --
+-- Name: main_adhoccommandevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
+--
+
+CREATE UNIQUE INDEX main_adhoccommandevent_counter_uniq ON ONLY public.main_adhoccommandevent USING btree (ad_hoc_command_id, job_created, counter);
+
+--
 -- Name: main_adhoccommandevent_host_id_5613e329; Type: INDEX; Schema: public; Owner: awx
 --
 
@@ -7910,6 +7917,12 @@ CREATE INDEX main_inventoryupdateeven_inventory_update_id_end__da3bcc42_idx ON p
 CREATE INDEX main_inventoryupdateeven_inventory_update_id_star_ee7580ed_idx ON public._unpartitioned_main_inventoryupdateevent USING btree (inventory_update_id, start_line);
 
 --
+-- Name: main_inventoryupdateevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
+--
+
+CREATE UNIQUE INDEX main_inventoryupdateevent_counter_uniq ON ONLY public.main_inventoryupdateevent USING btree (inventory_update_id, job_created, counter);
+
+--
 -- Name: main_inventoryupdateevent_inventory_update_id_8974f1f7; Type: INDEX; Schema: public; Owner: awx
 --
 
@@ -7980,6 +7993,11 @@ CREATE INDEX main_jobeve_job_id_40a56d_idx ON ONLY public.main_jobevent USING bt
 --
 
 CREATE INDEX main_jobeve_job_id_51c382_idx ON ONLY public.main_jobevent USING btree (job_id, job_created, counter);
+--
+-- Name: main_jobevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
+--
+
+CREATE UNIQUE INDEX main_jobevent_counter_uniq ON ONLY public.main_jobevent USING btree (job_id, job_created, counter);
 
 --
 -- Name: main_jobevent_created_1976e874; Type: INDEX; Schema: public; Owner: awx
@@ -8462,6 +8480,12 @@ CREATE INDEX main_projectupdate_credential_id_2f7d826a ON public.main_projectupd
 CREATE INDEX main_projectupdate_project_id_bdd73efe ON public.main_projectupdate USING btree (project_id);
 
 --
+-- Name: main_projectupdateevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
+--
+
+CREATE UNIQUE INDEX main_projectupdateevent_counter_uniq ON ONLY public.main_projectupdateevent USING btree (project_update_id, job_created, counter);
+
+--
 -- Name: main_projectupdateevent_created_55746b86; Type: INDEX; Schema: public; Owner: awx
 --
 
@@ -8682,6 +8706,12 @@ CREATE INDEX main_system_system__e39825_idx ON ONLY public.main_systemjobevent U
 --
 
 CREATE INDEX main_systemjob_system_job_template_id_8bba2060 ON public.main_systemjob USING btree (system_job_template_id);
+
+--
+-- Name: main_systemjobevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
+--
+
+CREATE UNIQUE INDEX main_systemjobevent_counter_uniq ON ONLY public.main_systemjobevent USING btree (system_job_id, job_created, counter);
 
 --
 -- Name: main_systemjobevent_modified_e4b3f14a; Type: INDEX; Schema: public; Owner: awx
