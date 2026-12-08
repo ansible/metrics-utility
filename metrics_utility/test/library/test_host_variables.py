@@ -24,6 +24,8 @@ import pytest
         ('  ansible_host: ignored', None),
         ('ansible_hostname: ignored', None),
         ('ansible_host: first\nansible_host: second', 'first'),
+        # The database helper's regex skips an empty first occurrence, so the next line wins.
+        ('ansible_host:\nansible_host: target', 'target'),
         ('ansible_host: target\r\nother: x', 'target\r'),
         ('ansible_host:\tvalue', '\tvalue'),
     ],
