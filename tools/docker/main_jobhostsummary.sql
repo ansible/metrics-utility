@@ -2,6 +2,8 @@ DO $$
 DECLARE
   --
   job_content_type_id INTEGER;
+  project_content_type_id INTEGER;
+  jobtemplate_content_type_id INTEGER;
   --
   i_text text;
   task_uuid_1 text;
@@ -25,7 +27,15 @@ DECLARE
   default_organization_id                           INTEGER;
   default_inventory_id                              INTEGER;
   default_instance_uuid UUID;
-  default_unified_job_template_id                   INTEGER;
+  default_project_ujt_id                             INTEGER;
+  default_jobtemplate_ujt_id                          INTEGER;
+  project_admin_role_id                              INTEGER;
+  project_use_role_id                                INTEGER;
+  project_update_role_id                             INTEGER;
+  project_read_role_id                               INTEGER;
+  jt_admin_role_id                                   INTEGER;
+  jt_execute_role_id                                 INTEGER;
+  jt_read_role_id                                    INTEGER;
   -- enable for testing purposes for being able to repeatedly insert data
   --random_suffix    TEXT := substring(md5(random()::text), 1, 5);
   random_suffix                   TEXT := '2025-06-13';
@@ -71,13 +81,39 @@ DECLARE
   --
 BEGIN
   --
-  -- Insert django_content_type entry for 'job' model
+  -- Reuse migration-created content types, or insert them for schema-only DBs.
   --
-  INSERT INTO public.django_content_type (app_label, model)
-  VALUES ('main', 'job')
-  RETURNING id INTO job_content_type_id;
+  SELECT id INTO job_content_type_id
+  FROM public.django_content_type
+  WHERE app_label = 'main' AND model = 'job';
+
+  IF NOT FOUND THEN
+    INSERT INTO public.django_content_type (app_label, model)
+    VALUES ('main', 'job')
+    RETURNING id INTO job_content_type_id;
+  END IF;
   
-  RAISE NOTICE 'Inserted django_content_type for job model with id = %', job_content_type_id;
+  RAISE NOTICE 'Using django_content_type for job model with id = %', job_content_type_id;
+
+  SELECT id INTO project_content_type_id
+  FROM public.django_content_type
+  WHERE app_label = 'main' AND model = 'project';
+
+  IF NOT FOUND THEN
+    INSERT INTO public.django_content_type (app_label, model)
+    VALUES ('main', 'project')
+    RETURNING id INTO project_content_type_id;
+  END IF;
+
+  SELECT id INTO jobtemplate_content_type_id
+  FROM public.django_content_type
+  WHERE app_label = 'main' AND model = 'jobtemplate';
+
+  IF NOT FOUND THEN
+    INSERT INTO public.django_content_type (app_label, model)
+    VALUES ('main', 'jobtemplate')
+    RETURNING id INTO jobtemplate_content_type_id;
+  END IF;
   --
   --
   -- ORGANIZATION
@@ -208,6 +244,7 @@ $yaml$,
   --
   -- UNIFIED JOB TEMPLATE
   --
+  -- Projects and job templates need separate polymorphic UJTs.
   INSERT INTO public.main_unifiedjobtemplate (
     created,
     modified,
@@ -217,25 +254,51 @@ $yaml$,
     last_job_failed,
     status,
     organization_id,
-    org_unique
+    org_unique,
+    polymorphic_ctype_id
     )
   VALUES (
     TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00', -- created
     TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00', -- modified
     '',                                                -- description
-    'default_unified_job_template_' || random_suffix,  -- name (w/ random suffix)
-    0,                                                 -- old_pk (must be >= 0)
+    'default_unified_job_template_' || random_suffix,  -- name
+    0,                                                 -- old_pk
     false,                                             -- last_job_failed
-    'never updated',                                   -- status (adjust as needed)
+    'never updated',                                   -- status
     default_organization_id,                           -- organization_id
-    false                                              -- org_unique
+    false,                                             -- org_unique
+    project_content_type_id                            -- project polymorphic type
   )
-  RETURNING id
-  INTO default_unified_job_template_id;
+  RETURNING id INTO default_project_ujt_id;
+
+  INSERT INTO public.main_unifiedjobtemplate (
+    created,
+    modified,
+    description,
+    name,
+    old_pk,
+    last_job_failed,
+    status,
+    organization_id,
+    org_unique,
+    polymorphic_ctype_id
+    )
+  VALUES (
+    TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00', -- created
+    TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00', -- modified
+    '',                                                -- description
+    'default_unified_job_template_' || random_suffix,  -- name
+    0,                                                 -- old_pk
+    false,                                             -- last_job_failed
+    'never updated',                                   -- status
+    default_organization_id,                           -- organization_id
+    false,                                             -- org_unique
+    jobtemplate_content_type_id                        -- job template polymorphic type
+  )
+  RETURNING id INTO default_jobtemplate_ujt_id;
   --
-  RAISE NOTICE 'Inserted UnifiedJobTemplate % with id = %',
-               'default_job_template_' || random_suffix,
-               default_unified_job_template_id;
+  RAISE NOTICE 'Inserted project UJT=%, job template UJT=%',
+               default_project_ujt_id, default_jobtemplate_ujt_id;
   --
   -- Project
   --
@@ -258,7 +321,7 @@ $yaml$,
       scm_track_submodules,
       galaxy_update_on_launch
   ) VALUES (
-      default_unified_job_template_id,
+      default_project_ujt_id,
       'LOCAL_PATH',                    
       'git',                      -- scm_type: git for testing
       'SCM_URL',                       
@@ -276,6 +339,29 @@ $yaml$,
       FALSE,
       FALSE                            -- galaxy_update_on_launch
   );
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('admin_role', '[]', project_content_type_id, default_project_ujt_id)
+  RETURNING id INTO project_admin_role_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('use_role', '[]', project_content_type_id, default_project_ujt_id)
+  RETURNING id INTO project_use_role_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('update_role', '[]', project_content_type_id, default_project_ujt_id)
+  RETURNING id INTO project_update_role_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('read_role', '[]', project_content_type_id, default_project_ujt_id)
+  RETURNING id INTO project_read_role_id;
+
+  UPDATE public.main_project SET
+    admin_role_id = project_admin_role_id,
+    use_role_id = project_use_role_id,
+    update_role_id = project_update_role_id,
+    read_role_id = project_read_role_id
+  WHERE unifiedjobtemplate_ptr_id = default_project_ujt_id;
   --
   -- Job Template
   --
@@ -323,7 +409,7 @@ $yaml$,
     prevent_instance_group_fallback
   )
   VALUES (
-    default_unified_job_template_id,  -- the FK you just created
+    default_jobtemplate_ujt_id,       -- the FK you just created
     'manual',                         -- job_type
     '',                               -- playbook
     0,                                -- forks
@@ -367,7 +453,25 @@ $yaml$,
   );
   --
   RAISE NOTICE 'Inserted Main JobTemplate ptr_id = %',
-               default_unified_job_template_id;
+               default_jobtemplate_ujt_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('admin_role', '[]', jobtemplate_content_type_id, default_jobtemplate_ujt_id)
+  RETURNING id INTO jt_admin_role_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('execute_role', '[]', jobtemplate_content_type_id, default_jobtemplate_ujt_id)
+  RETURNING id INTO jt_execute_role_id;
+
+  INSERT INTO public.main_rbac_roles (role_field, implicit_parents, content_type_id, object_id)
+  VALUES ('read_role', '[]', jobtemplate_content_type_id, default_jobtemplate_ujt_id)
+  RETURNING id INTO jt_read_role_id;
+
+  UPDATE public.main_jobtemplate SET
+    admin_role_id = jt_admin_role_id,
+    execute_role_id = jt_execute_role_id,
+    read_role_id = jt_read_role_id
+  WHERE unifiedjobtemplate_ptr_id = default_jobtemplate_ujt_id;
   --
   -- Execution Environments
   --
@@ -491,7 +595,7 @@ $yaml$,
       '{}'::text,                             -- start_args
       ''::text,                               -- result_traceback
       gen_random_uuid()::text,                -- celery_task_id
-      default_unified_job_template_id,        -- FK to your template
+      default_jobtemplate_ujt_id,              -- FK to your template
       default_organization_id,
       'auto',                                 -- execution_node
       0,                                      -- emitted_events
@@ -566,8 +670,8 @@ $yaml$,
       '',                              -- start_at_task
       false,                           -- become_enabled
       default_inventory_id,            -- inventory_id
-      default_unified_job_template_id, -- job_template_id
-      default_unified_job_template_id, -- project_id
+      default_jobtemplate_ujt_id, -- job_template_id
+      default_project_ujt_id,    -- project_id
       false,                           -- allow_simultaneous
       '{}'::text,                      -- artifacts
       0,                               -- timeout
@@ -1197,8 +1301,14 @@ $yaml$,
   --
   -- Credential Types
   --
-  -- Insert Machine credential type
-  INSERT INTO public.main_credentialtype (
+  -- Reuse migration-created types when present, or insert them for
+  -- schema-only databases. A race with another insert still fails normally.
+  SELECT id INTO machine_credential_type_id
+  FROM public.main_credentialtype
+  WHERE name = 'Machine' AND kind = 'ssh' AND managed;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.main_credentialtype (
       created,
       modified,
       description,
@@ -1220,9 +1330,14 @@ $yaml$,
       'credential_type'
     )
     RETURNING id INTO machine_credential_type_id;
+  END IF;
   
-  -- Insert Cloud credential type
-  INSERT INTO public.main_credentialtype (
+  SELECT id INTO cloud_credential_type_id
+  FROM public.main_credentialtype
+  WHERE name = 'Amazon Web Services' AND kind = 'cloud' AND managed;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.main_credentialtype (
       created,
       modified,
       description,
@@ -1244,9 +1359,14 @@ $yaml$,
       'aws'
     )
     RETURNING id INTO cloud_credential_type_id;
+  END IF;
   
-  -- Insert Vault credential type
-  INSERT INTO public.main_credentialtype (
+  SELECT id INTO vault_credential_type_id
+  FROM public.main_credentialtype
+  WHERE name = 'Vault' AND kind = 'vault' AND managed;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.main_credentialtype (
       created,
       modified,
       description,
@@ -1268,9 +1388,14 @@ $yaml$,
       'credential_type'
     )
     RETURNING id INTO vault_credential_type_id;
+  END IF;
   
-  -- Insert Network credential type
-  INSERT INTO public.main_credentialtype (
+  SELECT id INTO network_credential_type_id
+  FROM public.main_credentialtype
+  WHERE name = 'Network' AND kind = 'net' AND managed;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.main_credentialtype (
       created,
       modified,
       description,
@@ -1292,6 +1417,7 @@ $yaml$,
       'credential_type'
     )
     RETURNING id INTO network_credential_type_id;
+  END IF;
   
   -- Insert Custom credential type (managed=false to test filtering)
   INSERT INTO public.main_credentialtype (
@@ -1317,7 +1443,7 @@ $yaml$,
     )
     RETURNING id INTO custom_credential_type_id;
   
-  RAISE NOTICE 'Inserted credential types: Machine=%, Cloud=%, Vault=%, Network=%, Custom=%',
+  RAISE NOTICE 'Using credential types: Machine=%, Cloud=%, Vault=%, Network=%, Custom=%',
                machine_credential_type_id,
                cloud_credential_type_id,
                vault_credential_type_id,
@@ -1584,7 +1710,7 @@ $yaml$,
       '{}'::text,                             -- start_args
       ''::text,                               -- result_traceback
       gen_random_uuid()::text,                -- celery_task_id
-      default_unified_job_template_id,        -- FK to your template
+      default_jobtemplate_ujt_id,              -- FK to your template
       default_organization_id,
       'auto',                                 -- execution_node
       0,                                      -- emitted_events
@@ -1660,8 +1786,8 @@ $yaml$,
       '',                              -- start_at_task
       false,                           -- become_enabled
       default_inventory_id,            -- inventory_id
-      default_unified_job_template_id, -- job_template_id
-      default_unified_job_template_id, -- project_id
+      default_jobtemplate_ujt_id, -- job_template_id
+      default_project_ujt_id,    -- project_id
       false,                           -- allow_simultaneous
       '{}'::text,                      -- artifacts
       0,                               -- timeout
