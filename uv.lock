@@ -531,7 +531,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "distro", specifier = "~=1.9" },
     { name = "django", specifier = "~=5.2" },
-    { name = "odfpy", specifier = "~=1.4.1" },
+    { name = "odfpy", specifier = "~=1.4" },
     { name = "openpyxl", specifier = "~=3.1" },
     { name = "pandas", specifier = "~=3.0" },
     { name = "psycopg", specifier = "~=3.3" },
