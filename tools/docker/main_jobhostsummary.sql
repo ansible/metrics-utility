@@ -39,6 +39,7 @@ DECLARE
   -- hosts
   host_ids          INTEGER[] := ARRAY[]::INTEGER[];
   host_id           INTEGER;
+  host_counter_offset INTEGER;
   i                 INTEGER;
   host_name         TEXT;
   -- do not format this, it will break the generator script that uses text replacement
@@ -653,6 +654,7 @@ $yaml$,
     unified_job_id := unified_jobs_10[i];
 
     FOREACH host_id IN ARRAY host_ids LOOP
+      host_counter_offset := (array_position(host_ids, host_id) - 1) * 2;
       -- get host name
       SELECT name INTO host_name FROM public.main_host WHERE id = host_id;
 
@@ -698,7 +700,7 @@ $yaml$,
         'default_play',
         'default_role',
         'default_task',
-        1,
+        host_counter_offset + 1,
         host_id,
         unified_job_id,
         'UUID',
@@ -745,7 +747,7 @@ $yaml$,
         'default_play',
         'default_role',
         'default_task',
-        2,
+        host_counter_offset + 2,
         host_id,
         unified_job_id,
         'UUID',
@@ -767,10 +769,11 @@ $yaml$,
   FOR i IN array_lower(unified_jobs_10,1)..array_upper(unified_jobs_10,1) LOOP
     unified_job_id := unified_jobs_10[i];
     FOREACH host_id IN ARRAY host_ids LOOP
+      host_counter_offset := (array_position(host_ids, host_id) - 1) * 2;
       SELECT name INTO host_name FROM public.main_host WHERE id = host_id;
       i_text := i::text;
 
-      -- counter 3: a10.acos_axapi.device_config role, module a10.acos_axapi.a10_slb_virtual_server
+      -- host-specific counter: a10.acos_axapi.device_config role
       INSERT INTO public.main_jobevent (
         created, modified, event, event_data, failed, changed,
         host_name, play, role, task, counter,
@@ -782,13 +785,13 @@ $yaml$,
         'runner_on_ok',
         ('{"task_action": "a10.acos_axapi.a10_slb_virtual_server", "task_uuid": "' || i_text || '_role_a10"}')::text,
         false, false,
-        host_name, 'default_play', 'a10.acos_axapi.device_config', 'configure device', 3,
-        host_id, unified_job_id, gen_random_uuid()::text, '', 3, 'default_playbook.yml',
-        3, '', 0,
+        host_name, 'default_play', 'a10.acos_axapi.device_config', 'configure device', host_counter_offset + 5,
+        host_id, unified_job_id, gen_random_uuid()::text, '', host_counter_offset + 5, 'default_playbook.yml',
+        host_counter_offset + 5, '', 0,
         TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00'
       );
 
-      -- counter 4: redhat.rhel_system_roles.timesync role, module ansible.builtin.yum
+      -- host-specific counter: redhat.rhel_system_roles.timesync role
       INSERT INTO public.main_jobevent (
         created, modified, event, event_data, failed, changed,
         host_name, play, role, task, counter,
@@ -800,9 +803,9 @@ $yaml$,
         'runner_on_ok',
         ('{"task_action": "ansible.builtin.yum", "task_uuid": "' || i_text || '_role_rhel"}')::text,
         false, false,
-        host_name, 'default_play', 'redhat.rhel_system_roles.timesync', 'install packages', 4,
-        host_id, unified_job_id, gen_random_uuid()::text, '', 4, 'default_playbook.yml',
-        4, '', 0,
+        host_name, 'default_play', 'redhat.rhel_system_roles.timesync', 'install packages', host_counter_offset + 6,
+        host_id, unified_job_id, gen_random_uuid()::text, '', host_counter_offset + 6, 'default_playbook.yml',
+        host_counter_offset + 6, '', 0,
         TIMESTAMP WITH TIME ZONE '2025-06-13 10:00:00+00'
       );
     END LOOP;
@@ -1745,6 +1748,7 @@ $yaml$,
     unified_job_id := unified_jobs_11[i];
 
     FOREACH host_id IN ARRAY host_ids LOOP
+      host_counter_offset := (array_position(host_ids, host_id) - 1) * 2;
       -- get host name
       SELECT name INTO host_name FROM public.main_host WHERE id = host_id;
 
@@ -1791,7 +1795,7 @@ $yaml$,
         'default_play',
         'default_role',
         'default_task',
-        1,
+        host_counter_offset + 1,
         host_id,
         unified_job_id,
         'UUID',
@@ -1838,7 +1842,7 @@ $yaml$,
         'default_play',
         'default_role',
         'default_task',
-        2,
+        host_counter_offset + 2,
         host_id,
         unified_job_id,
         'UUID',
