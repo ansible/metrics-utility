@@ -116,8 +116,22 @@ def extract_host_variables(raw, fields):
             return dict.fromkeys(fields)
         values = {}
         for field in fields:
-            match = re.search(r'^' + re.escape(field) + r' *[:=] *(.+?) *$', raw, re.MULTILINE)
-            values[field] = match.group(1).strip('"') if match else None
+            # Linear-time equivalent of the PostgreSQL helper's
+            # ' *[:=] *(.+?) *$' pattern: a greedy capture avoids rescanning the
+            # trailing space run at every position. Semantics are preserved,
+            # including the helper's single-space result for whitespace-only
+            # values and None for an empty one. The PL/pgSQL function is not
+            # changed in lockstep: existing installations keep its original
+            # definition, so the two must stay behaviourally equivalent.
+            match = re.search(r'^' + re.escape(field) + r' *[:=](.*)$', raw, re.MULTILINE)
+            if match is None:
+                values[field] = None
+                continue
+            remainder = match.group(1).lstrip(' ')
+            if remainder == '':
+                values[field] = ' ' if match.group(1) else None
+            else:
+                values[field] = remainder.rstrip(' ').strip('"')
         return values
 
     if invalid_jsonb:
