@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from metrics_utility.library.collectors import util
+from metrics_utility.library.collectors.controller.workflow_job_node_table import workflow_job_node_table
+from metrics_utility.library.collectors.controller.workflow_job_template_node_table import workflow_job_template_node_table
 
 
 class Cursor:
@@ -64,6 +66,65 @@ def test_sql_server_streams_csv_with_parameters_and_postgres_value_semantics(tmp
     ]
     # A NULL is unquoted but an empty string is quoted, as in PostgreSQL COPY CSV.
     assert ',,""' in content
+
+
+@pytest.mark.parametrize(
+    ('collector', 'columns'),
+    [
+        (
+            workflow_job_node_table,
+            [
+                'id',
+                'created',
+                'modified',
+                'job_id',
+                'unified_job_template_id',
+                'workflow_job_id',
+                'inventory_id',
+                'success_nodes',
+                'failure_nodes',
+                'always_nodes',
+                'do_not_run',
+                'all_parents_must_converge',
+            ],
+        ),
+        (
+            workflow_job_template_node_table,
+            [
+                'id',
+                'created',
+                'modified',
+                'unified_job_template_id',
+                'workflow_job_template_id',
+                'inventory_id',
+                'success_nodes',
+                'failure_nodes',
+                'always_nodes',
+                'all_parents_must_converge',
+            ],
+        ),
+    ],
+)
+def test_sql_server_workflow_edges_csv_matches_postgres_array_text(tmp_path, collector, columns):
+    """Edge arrays must be written in PostgreSQL's array text on both backends.
+
+    The shipped CSV files feed a consumer outside these repositories that has only
+    ever received PostgreSQL COPY output, so `{2,3}`/NULL is the contract; the
+    SQL Server aggregate must not leak its own `[2,3]` bracket form.
+    """
+    row = dict.fromkeys(columns)
+    row.update({'id': 1, 'success_nodes': '{2,3}', 'failure_nodes': None, 'always_nodes': '{7}'})
+    cursor = Cursor(columns, [tuple(row[column] for column in columns)])
+
+    files = collector(db=Database(cursor), output=util.CollectionOutput(str(tmp_path))).gather()
+
+    rows = list(csv.reader(Path(files[0]).read_text(encoding='utf-8').splitlines()))
+    assert rows[0] == columns
+    written = dict(zip(rows[0], rows[1], strict=True))
+    assert written['success_nodes'] == '{2,3}'
+    assert written['failure_nodes'] == ''
+    assert written['always_nodes'] == '{7}'
+    assert "'{' + STRING_AGG" in cursor.executed[0]
 
 
 def test_sql_server_empty_result_keeps_header(tmp_path):

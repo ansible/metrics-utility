@@ -61,12 +61,13 @@ def test_sql_server_organization_credentials_use_bit_predicate():
 
 
 @pytest.mark.parametrize('collector', [workflow_job_node_table, workflow_job_template_node_table])
-def test_sql_server_workflow_edges_return_integer_arrays(collector):
+def test_sql_server_workflow_edges_return_postgres_arrays_and_integer_lists(collector):
     class WorkflowOutput:
         def sql(self, db, query, params=None):
             assert 'ARRAY_AGG' not in query
-            assert 'STRING_AGG' in query
-            return pd.DataFrame({'success_nodes': ['[2,3]'], 'failure_nodes': [None], 'always_nodes': ['[7]']})
+            # Emit PostgreSQL array text so CSV output is backend-independent.
+            assert "'{' + STRING_AGG" in query
+            return pd.DataFrame({'success_nodes': ['{2,3}'], 'failure_nodes': [None], 'always_nodes': ['{7}']})
 
     result = collector(db=SimpleNamespace(vendor='microsoft'), output=WorkflowOutput()).gather()
     assert result.iloc[0]['success_nodes'] == [2, 3]

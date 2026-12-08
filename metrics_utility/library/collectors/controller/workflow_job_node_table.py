@@ -1,6 +1,6 @@
 """Collector for workflow job node run data."""
 
-from ..util import DataframeOutput, collector, date_where, decode_sql_server_json_columns
+from ..util import DataframeOutput, collector, date_where, decode_sql_server_array_columns
 
 
 @collector
@@ -8,7 +8,7 @@ def workflow_job_node_table(*, db=None, since=None, until=None, output=Dataframe
     """Return workflow job nodes filtered by modified time, with success/failure/always edges."""
     vendor = getattr(db, 'vendor', None)
     aggregate = (
-        "'[' + STRING_AGG(CAST(to_workflowjobnode_id AS NVARCHAR(MAX)), ',') + ']'" if vendor == 'microsoft' else 'ARRAY_AGG(to_workflowjobnode_id)'
+        "'{' + STRING_AGG(CAST(to_workflowjobnode_id AS NVARCHAR(MAX)), ',') + '}'" if vendor == 'microsoft' else 'ARRAY_AGG(to_workflowjobnode_id)'
     )
     query = f"""
         SELECT
@@ -44,4 +44,4 @@ def workflow_job_node_table(*, db=None, since=None, until=None, output=Dataframe
         ORDER BY main_workflowjobnode.id ASC
     """
     result = output.sql(db, query)
-    return decode_sql_server_json_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result
+    return decode_sql_server_array_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result

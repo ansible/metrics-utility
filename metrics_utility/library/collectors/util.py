@@ -292,6 +292,36 @@ def decode_sql_server_json_columns(result, columns):
     return result
 
 
+def decode_sql_server_array_columns(result, columns):
+    """Restore PostgreSQL array values in DataFrame collector output.
+
+    SQL Server collectors emit PostgreSQL array text (``{2,3}``) so that CSV
+    output matches PostgreSQL's COPY output. DataFrame output is decoded back to
+    Python lists, matching PostgreSQL array columns.
+
+    Kept separate from ``decode_sql_server_json_columns``: that decoder handles
+    genuine JSON values (which may be objects starting with ``{``), so it cannot
+    also treat ``{...}`` as an array.
+    """
+    import pandas as pd
+
+    if isinstance(result, pd.DataFrame):
+
+        def decode(value):
+            if isinstance(value, str):
+                if not (value.startswith('{') and value.endswith('}')):
+                    raise ValueError('unexpected SQL Server array text')
+                inner = value[1:-1]
+                return [int(item) for item in inner.split(',')] if inner else []
+            if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
+                return None
+            return value
+
+        for column in columns:
+            result[column] = result[column].map(decode)
+    return result
+
+
 def _is_dataframe(values) -> bool:
     """Return whether *values* is a pandas DataFrame, checked by type without importing pandas."""
     # When pandas has not been imported, no DataFrame can exist.

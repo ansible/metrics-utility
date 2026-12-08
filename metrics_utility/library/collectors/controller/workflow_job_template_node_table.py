@@ -1,6 +1,6 @@
 """Collector for workflow job template node definitions."""
 
-from ..util import DataframeOutput, collector, decode_sql_server_json_columns
+from ..util import DataframeOutput, collector, decode_sql_server_array_columns
 
 
 @collector
@@ -8,7 +8,7 @@ def workflow_job_template_node_table(*, db=None, output=DataframeOutput()):
     """Return workflow job template node definitions with success/failure/always edges."""
     vendor = getattr(db, 'vendor', None)
     aggregate = (
-        "'[' + STRING_AGG(CAST(to_workflowjobtemplatenode_id AS NVARCHAR(MAX)), ',') + ']'"
+        "'{' + STRING_AGG(CAST(to_workflowjobtemplatenode_id AS NVARCHAR(MAX)), ',') + '}'"
         if vendor == 'microsoft'
         else 'ARRAY_AGG(to_workflowjobtemplatenode_id)'
     )
@@ -43,4 +43,4 @@ def workflow_job_template_node_table(*, db=None, output=DataframeOutput()):
         ORDER BY main_workflowjobtemplatenode.id ASC
     """
     result = output.sql(db, query)
-    return decode_sql_server_json_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result
+    return decode_sql_server_array_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result
