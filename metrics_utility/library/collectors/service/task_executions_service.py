@@ -32,10 +32,11 @@ def task_executions_service(*, db=None, since=None, until=None, output=Dataframe
         # Django stores SQL Server DateTimeField values in UTC without an offset.
         start = since.astimezone(UTC).replace(tzinfo=None) if since.utcoffset() is not None else since
         end = until.astimezone(UTC).replace(tzinfo=None) if until.utcoffset() is not None else until
+        # Return native timestamps so the CSV output adapter can match PostgreSQL COPY.
         query = f"""
             SELECT
-                CONVERT(varchar(27), started_at, 126) + '+00:00' AS started_at,
-                CONVERT(varchar(27), completed_at, 126) + '+00:00' AS completed_at,
+                started_at,
+                completed_at,
                 CASE j.[type]
                     WHEN 0 THEN 'null'
                     WHEN 1 THEN '"' + REPLACE(STRING_ESCAPE(j.[value], 'json'), '\\/', '/') + '"'
@@ -52,13 +53,12 @@ def task_executions_service(*, db=None, since=None, until=None, output=Dataframe
         # Django-managed psycopg connections return JSONB as text, not decoded
         # Python values. Keep that representation for the service and CSV output.
         result = output.sql(db, query)
-        # SQL Server stores naive UTC datetimes; restore timezone information for
-        # both DataFrame callers and the serialized CSV representation.
+        # Keep UTC datetime dtype even when a DataFrame column is empty or all NULL.
         import pandas as pd
 
         if isinstance(result, pd.DataFrame):
             for column in ('started_at', 'completed_at'):
-                result[column] = pd.to_datetime(result[column], utc=True, format='ISO8601')
+                result[column] = pd.to_datetime(result[column], utc=True)
         return result
 
     query = f"""

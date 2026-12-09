@@ -27,6 +27,13 @@ class Cursor:
 
     def execute(self, query, params=None):
         self.query = query
+        # Model the SQL Server cursor projection so feeding native values to the
+        # fake cannot hide an accidental reintroduction of preformatted SQL text.
+        for index, (column,) in enumerate(self.description[:2]):
+            if f'CONVERT(varchar(27), {column}, 126)' in query:
+                self.rows = [
+                    (*row[:index], row[index].isoformat() + '+00:00' if row[index] is not None else None, *row[index + 1 :]) for row in self.rows
+                ]
 
     def fetchall(self):
         return self.rows
@@ -58,8 +65,8 @@ def test_sql_server_query_extracts_json_without_losing_null_or_long_values():
     assert "result_data->'collector_type'" not in query
     assert 'STRING_ESCAPE' in query
     assert "REPLACE(STRING_ESCAPE(j.[value], 'json'), '\\/', '/')" in query
-    assert "CONVERT(varchar(27), started_at, 126) + '+00:00' AS started_at" in query
-    assert "CONVERT(varchar(27), completed_at, 126) + '+00:00' AS completed_at" in query
+    assert 'started_at,\n' in query
+    assert 'completed_at,\n' in query
     assert "N'collector_type'" in query
     assert 'DATALENGTH' in query
     assert 'COLLATE Latin1_General_100_BIN2' in query
@@ -96,9 +103,11 @@ def test_sql_server_defaults_missing_window_bounds_to_utc_day(monkeypatch, since
 
 def test_sql_server_dataframe_preserves_json_text_and_feeds_rollup():
     started = datetime(2025, 6, 13, 1, 0, tzinfo=UTC)
-    db = Database('microsoft', [('2025-06-13T01:00:00+00:00', '2025-06-13T01:00:05+00:00', '"unified_jobs"')])
+    stored = started.replace(tzinfo=None)
+    db = Database('microsoft', [(stored, stored + timedelta(seconds=5), '"unified_jobs"')])
     data = task_executions_service(db=db, since=started, until=started + timedelta(days=1)).gather()
 
+    assert str(data['started_at'].dtype) == str(data['completed_at'].dtype) == 'datetime64[us, UTC]'
     assert data.to_dict('records') == [{'started_at': started, 'completed_at': started + timedelta(seconds=5), 'collector_type': '"unified_jobs"'}]
     assert TaskExecutionsAnonymizedRollup().prepare(data) == [
         {
@@ -120,24 +129,31 @@ def test_sql_server_dataframe_preserves_json_text(json_text):
     db = Database('microsoft', [(None, None, json_text)])
     data = task_executions_service(db=db).gather()
     assert data['collector_type'].iloc[0] == json_text
+    assert data['started_at'].dt.tz == data['completed_at'].dt.tz == UTC
 
 
 @pytest.mark.parametrize(('json_text', 'rollup_type'), [('"a\\"b"', 'a\\"b'), ('null', 'null')])
 def test_sql_server_and_django_postgres_produce_same_rollup_key(json_text, rollup_type):
-    row = ('2025-06-13T01:00:00+00:00', '2025-06-13T01:00:05+00:00', json_text)
-    mssql = task_executions_service(db=Database('microsoft', [row])).gather()
-    postgres = task_executions_service(db=Database('postgresql', [row])).gather()
+    started = datetime(2025, 6, 13, 1, 0)
+    completed = started + timedelta(seconds=5)
+    mssql = task_executions_service(db=Database('microsoft', [(started, completed, json_text)])).gather()
+    postgres = task_executions_service(db=Database('postgresql', [(started.replace(tzinfo=UTC), completed.replace(tzinfo=UTC), json_text)])).gather()
     processor = TaskExecutionsAnonymizedRollup()
     assert processor.prepare(mssql) == processor.prepare(postgres)
     assert processor.prepare(mssql)[0]['collector_type'] == rollup_type
 
 
-def test_sql_server_csv_preserves_json_text(tmp_path):
-    db = Database('microsoft', [('2025-06-13T00:00:00+00:00', None, '"unified_jobs"')])
+def test_sql_server_csv_matches_copy_timestamps_and_preserves_json_text(tmp_path):
+    started = datetime(2025, 6, 13, microsecond=120000)
+    db = Database('microsoft', [(started, started + timedelta(seconds=5), '"unified_jobs"'), (started, None, '"unified_jobs"')])
     files = task_executions_service(db=db, output=CollectionOutput(str(tmp_path))).gather()
     with open(files[0], newline='') as stream:
         rows = list(csv.reader(stream))
-    assert rows == [['started_at', 'completed_at', 'collector_type'], ['2025-06-13T00:00:00+00:00', '', '"unified_jobs"']]
+    assert rows == [
+        ['started_at', 'completed_at', 'collector_type'],
+        ['2025-06-13 00:00:00.12+00', '2025-06-13 00:00:05.12+00', '"unified_jobs"'],
+        ['2025-06-13 00:00:00.12+00', '', '"unified_jobs"'],
+    ]
 
 
 def test_postgres_query_and_native_json_values_remain_unchanged():

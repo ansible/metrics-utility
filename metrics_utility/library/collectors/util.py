@@ -197,11 +197,12 @@ class CollectionOutput(DictOutput):
         """Stream mapped rows to CSV without writing private source columns."""
         filespec = tempfile.mktemp(dir=self.full_path)  # This is a prefix used by CsvFileSplitter.
         file = CsvFileSplitter(filespec=filespec)
+        is_sql_server = getattr(db, 'vendor', None) == 'microsoft'
         try:
             with _mapped_query(db, query, mapper, private_columns, params) as (columns, rows):
                 writer = _csv_file_writer(file, columns)
                 for row in rows:
-                    _write_csv_row(file, writer, row)
+                    _write_csv_row(file, writer, _sql_server_csv_row(row) if is_sql_server else row)
         except BaseException:
             file.currentfile.close()
             raise
@@ -490,7 +491,7 @@ def _stream_table_files(db, query, filespec, params=None):
             writer = _csv_file_writer(file, [description[0] for description in cursor.description])
             while batch := cursor.fetchmany(16):
                 for row in batch:
-                    _write_csv_row(file, writer, _sql_server_utc_row(row))
+                    _write_csv_row(file, writer, _sql_server_csv_row(row))
         return file.file_list(keep_empty=True)
     except BaseException:
         with suppress(OSError):
@@ -527,6 +528,21 @@ def _sql_server_utc_row(row):
     the value rather than the column name also handles aliases and expressions.
     """
     return tuple(value.replace(tzinfo=UTC) if isinstance(value, datetime) and value.utcoffset() is None else value for value in row)
+
+
+def _sql_server_csv_row(row):
+    """Render SQL Server timestamps like PostgreSQL COPY in an ISO/UTC session."""
+    formatted = []
+    for value in row:
+        if isinstance(value, datetime):
+            if value.utcoffset() is not None:
+                # datetimeoffset is an instant; converting it can change the date.
+                value = value.astimezone(UTC)
+            # Naive datetime2 values are UTC. COPY uses +00 and trims fractional zeros.
+            timestamp = value.replace(tzinfo=None).isoformat(sep=' ', timespec='microseconds')
+            value = timestamp.rstrip('0').removesuffix('.') + '+00'
+        formatted.append(value)
+    return formatted
 
 
 def _copy_table_pandas(db, query, params=None):

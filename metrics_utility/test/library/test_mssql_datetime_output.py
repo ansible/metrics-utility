@@ -3,7 +3,7 @@
 import csv
 
 from contextlib import contextmanager
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -28,7 +28,7 @@ COLUMNS = [
 ]
 ROWS = [
     (1, NAIVE, None, AWARE, date(2026, 1, 2), time(3, 4, 5, 123456), Decimal('1.25'), '2026-01-02', 'secret'),
-    (2, None, NAIVE, AWARE, date(2026, 1, 3), time(6, 7), Decimal('2.50'), '123456', 'secret'),
+    (2, None, NAIVE.replace(microsecond=0), NAIVE.replace(tzinfo=UTC), date(2026, 1, 3), time(6, 7), Decimal('2.50'), '123456', 'secret'),
 ]
 
 
@@ -76,7 +76,7 @@ def test_dataframe_restores_utc_for_sql_server_datetime2(database, mapped, pagin
         result = output.sql(database, 'SELECT fixture')
 
     assert result.loc[0, 'created'].isoformat() == '2026-01-02T03:04:05.123456+00:00'
-    assert result.loc[1, 'updated'].isoformat() == '2026-01-02T03:04:05.123456+00:00'
+    assert result.loc[1, 'updated'].isoformat() == '2026-01-02T03:04:05+00:00'
     assert pd.isna(result.loc[0, 'updated']) and pd.isna(result.loc[1, 'created'])
     assert result.loc[0, 'offset_time'].isoformat() == '2026-01-02T03:04:05.654321+05:30'
     assert result.loc[0, 'day'] == date(2026, 1, 2)
@@ -87,7 +87,7 @@ def test_dataframe_restores_utc_for_sql_server_datetime2(database, mapped, pagin
 
 @pytest.mark.parametrize('mapped', [False, True])
 @pytest.mark.parametrize('paginated', [False, True])
-def test_csv_restores_utc_for_sql_server_datetime2(database, tmp_path, mapped, paginated):
+def test_sql_server_csv_matches_utc_copy_timestamps(database, tmp_path, mapped, paginated):
     output = CollectionOutput(str(tmp_path))
     if mapped and paginated:
         paths = output.sql_keyset_mapped(database, build_page, lambda row: row['id'], lambda row: row, private_columns=('private',), page_size=1)
@@ -100,10 +100,11 @@ def test_csv_restores_utc_for_sql_server_datetime2(database, tmp_path, mapped, p
 
     with Path(paths[0]).open(encoding='utf-8', newline='') as stream:
         rows = list(csv.DictReader(stream))
-    assert rows[0]['created'] == '2026-01-02 03:04:05.123456+00:00'
-    assert rows[1]['updated'] == '2026-01-02 03:04:05.123456+00:00'
+    assert rows[0]['created'] == '2026-01-02 03:04:05.123456+00'
+    assert rows[1]['updated'] == '2026-01-02 03:04:05+00'
     assert rows[0]['updated'] == '' and rows[1]['created'] == ''
-    assert rows[0]['offset_time'] == '2026-01-02 03:04:05.654321+05:30'
+    assert rows[0]['offset_time'] == '2026-01-01 21:34:05.654321+00'
+    assert rows[1]['offset_time'] == '2026-01-02 03:04:05.123456+00'
     assert rows[0]['day'] == '2026-01-02'
     assert rows[0]['clock'] == '03:04:05.123456'
     assert rows[0]['amount'] == '1.25'
