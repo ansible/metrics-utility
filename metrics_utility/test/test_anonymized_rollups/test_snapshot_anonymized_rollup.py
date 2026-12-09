@@ -133,6 +133,21 @@ def test_dataframe_is_prepared_first(rollup_cls, dataframe, expected):
     assert rollup_cls().base(dataframe) == {'json': expected}
 
 
+def test_execution_environments_prepare_returns_empty_payload_for_empty_dataframe():
+    prepare_result = ExecutionEnvironmentsAnonymizedRollup().prepare(pd.DataFrame())
+    assert prepare_result == EMPTY_EXECUTION_ENVIRONMENTS
+
+
+def test_execution_environments_prepare_returns_empty_payload_for_empty_dataframe_with_columns():
+    prepare_result = ExecutionEnvironmentsAnonymizedRollup().prepare(pd.DataFrame({'managed': []}))
+    assert prepare_result == EMPTY_EXECUTION_ENVIRONMENTS
+
+
+def test_execution_environments_prepare_returns_empty_payload_for_none():
+    prepare_result = ExecutionEnvironmentsAnonymizedRollup().prepare(None)
+    assert prepare_result == EMPTY_EXECUTION_ENVIRONMENTS
+
+
 def test_base_class_empty_json_requires_implementation():
     with pytest.raises(NotImplementedError):
         SnapshotAnonymizedRollup('snapshot')._empty_json()
