@@ -462,7 +462,9 @@ def flatten_json_report(data: dict[str, Any]) -> AnonymizedPayload:
         job_host_summary_by_ansible_version,
     )
 
-    # Build jobs_by_controller_version: inject first controller_version from the controller_version collector
+    # Build jobs_by_controller_version: inject first controller_version from the controller_version collector.
+    # Invariant: the jobs rollup currently emits at most one item here (all jobs are aggregated
+    # into a single summary row), so the shared inject-all-items helper is safe to use.
     jobs_by_controller_version: list[dict[str, Any]] = jobs.get('jobs_by_controller_version', []) or []
     controller_versions: list[str] = _as_list(controller_version_root)
     jobs_by_controller_version = _inject_controller_version_to_all_items(jobs_by_controller_version, controller_versions)
