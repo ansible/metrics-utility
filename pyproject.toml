@@ -60,6 +60,13 @@ dev = [
     "ruff>=0.16.0",
     "jsonschema>=4.26.0",
 ]
+# Test-only dependency for running the live SQL Server validation tests
+# (metrics_utility/test/library/test_mssql_live.py) against a real engine; the
+# ODBC Driver 18 system package is installed separately by the SQL Server CI job.
+# Consumers of the library pin their own backend (metrics-service pins mssql-django).
+mssql = [
+    "pyodbc~=5.4",
+]
 
 # Do not uncomment the line below. We need to be able to override the version via a file, and this
 # causes the "version" key in setup.cfg to be ignored.

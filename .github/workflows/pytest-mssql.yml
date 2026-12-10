@@ -1,0 +1,88 @@
+name: "Pytest tests (Microsoft SQL Server)"
+
+# Runs the live SQL Server validation tests (metrics_utility/test/library/
+# test_mssql_live.py) against a real SQL Server engine, executing the generated
+# T-SQL of the SQL Server collector branches instead of the SQLite emulation.
+# Technology Preview support targets SQL Server 2025 as the tested and supported
+# floor (AAP-98737); the code's technical floor is SQL Server 2019, exercised
+# here by provisioning the test database at compatibility level 130.
+# The container runs SQL Server Developer edition, which Microsoft licenses for
+# development and test workloads.
+
+on:
+  push:
+    branches: ['devel']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Generates the ephemeral, test-only password for the per-run SQL Server
+  # container. Nothing here derives from any external credential store.
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      mssql_sa_password: ${{ steps.password.outputs.mssql_sa_password }}
+    steps:
+      - name: "Generate test-only SQL Server password"
+        id: password
+        run: |
+          echo "mssql_sa_password=Aa1!$(openssl rand -hex 16)" >> "$GITHUB_OUTPUT"
+
+  pytest-mssql:
+    needs: setup
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        ports:
+          - 1433:1433
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: ${{ needs.setup.outputs.mssql_sa_password }}
+    steps:
+      - name: "Checkout metrics-utility"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "Install uv"
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: "Set up Python"
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version-file: "pyproject.toml"
+
+      - name: "Install Microsoft ODBC Driver 18"
+        run: |
+          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/keyrings/microsoft.asc >/dev/null
+          . /etc/os-release
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft.asc] https://packages.microsoft.com/ubuntu/${VERSION_ID}/prod ${VERSION_CODENAME} main" \
+            | sudo tee /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 mssql-tools18
+
+      - name: "Wait for SQL Server"
+        timeout-minutes: 5
+        env:
+          MSSQL_SA_PASSWORD: ${{ needs.setup.outputs.mssql_sa_password }}
+        run: |
+          until /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q 'SELECT 1' >/dev/null 2>&1; do
+            echo "waiting for SQL Server to accept connections..."
+            sleep 4
+          done
+          /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "SELECT @@VERSION"
+
+      - name: "Run pytest against SQL Server"
+        env:
+          MU_MSSQL_LIVE_SERVER: localhost
+          MU_MSSQL_LIVE_PORT: "1433"
+          MU_MSSQL_LIVE_USER: sa
+          MU_MSSQL_LIVE_PASSWORD: ${{ needs.setup.outputs.mssql_sa_password }}
+          MU_MSSQL_LIVE_DATABASE: metrics_utility_live_ci
+          MU_MSSQL_LIVE_CREATE_DATABASE: "1"
+          # The container uses a self-signed certificate; they are throwaway
+          # containers whose only content is synthetic test data.
+          MU_MSSQL_LIVE_TRUST_SERVER_CERTIFICATE: "1"
+        run: |
+          uv run --group dev --group mssql pytest -v metrics_utility/test/library/test_mssql_live.py
