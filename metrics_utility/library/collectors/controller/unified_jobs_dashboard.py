@@ -11,7 +11,10 @@ def _dab_registry_available(db):
         # No connection to probe; emit the full query so callers/tests can inspect the SQL.
         return True
     with db.cursor() as cursor:
-        cursor.execute("SELECT to_regclass('dab_resource_registry_resource')")
+        if getattr(db, 'vendor', None) == 'microsoft':
+            cursor.execute("SELECT OBJECT_ID('dab_resource_registry_resource')")
+        else:
+            cursor.execute("SELECT to_regclass('dab_resource_registry_resource')")
         row = cursor.fetchone()
     return row is not None and row[0] is not None
 
@@ -90,11 +93,18 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
         launch_filter = "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')"
         label_value = 'CAST(l.label_id AS NVARCHAR(MAX))'
 
-    organization_uuid = 'NULL::text'
+    organization_uuid = 'NULL' if is_mssql else 'NULL::text'
     registry_joins = ''
     if _dab_registry_available(db):
-        organization_uuid = 'org_resource.ansible_id::text'
-        registry_joins = """
+        if is_mssql:
+            organization_uuid = 'org_resource.ansible_id'
+            registry_joins = """
+        LEFT JOIN django_content_type AS org_ct ON org_ct.app_label = 'main' AND org_ct.model = 'organization'
+        LEFT JOIN dab_resource_registry_resource AS org_resource
+            ON org_resource.content_type_id = org_ct.id AND org_resource.object_id = CAST(main_organization.id AS NVARCHAR(32))"""
+        else:
+            organization_uuid = 'org_resource.ansible_id::text'
+            registry_joins = """
         LEFT JOIN django_content_type AS org_ct ON org_ct.app_label = 'main' AND org_ct.model = 'organization'
         LEFT JOIN dab_resource_registry_resource AS org_resource
             ON org_resource.content_type_id = org_ct.id AND org_resource.object_id = main_organization.id::text"""

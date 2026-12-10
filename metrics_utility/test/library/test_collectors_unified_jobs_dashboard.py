@@ -1,8 +1,7 @@
 import datetime
 import json
 
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -441,8 +440,16 @@ class QueryOutput:
         return query
 
 
+def _mssql_query_db(*, registry_present=True):
+    """A fake SQL Server connection for query-shape tests; the registry probe answers per *registry_present*."""
+    db = MagicMock()
+    db.vendor = 'microsoft'
+    db.cursor.return_value.__enter__.return_value.fetchone.return_value = ('dab_resource_registry_resource',) if registry_present else (None,)
+    return db
+
+
 def test_sql_server_dashboard_query_has_compatible_pagination_and_aggregates():
-    db = SimpleNamespace(vendor='microsoft')
+    db = _mssql_query_db()
     query = unified_jobs_dashboard(db=db, after_id=41, batch_size=5, output=QueryOutput()).gather()
 
     assert 'SELECT TOP (5)' in query
@@ -452,10 +459,13 @@ def test_sql_server_dashboard_query_has_compatible_pagination_and_aggregates():
     assert '::text' not in query
     assert 'LIMIT' not in query
     assert '1=1' in query
+    assert 'LEFT JOIN dab_resource_registry_resource AS org_resource' in query
+    assert 'object_id = CAST(main_organization.id AS NVARCHAR(32))' in query
+    assert 'org_resource.ansible_id AS organization_ansible_id' in query
 
 
 def test_sql_server_dashboard_converts_offset_boundaries_to_utc():
-    db = SimpleNamespace(vendor='microsoft')
+    db = _mssql_query_db()
     eastern = datetime.timezone(datetime.timedelta(hours=-5))
     since = datetime.datetime(2026, 10, 9, 7, tzinfo=eastern)
     until = datetime.datetime(2026, 10, 9, 8, tzinfo=eastern)
@@ -465,13 +475,23 @@ def test_sql_server_dashboard_converts_offset_boundaries_to_utc():
     assert "main_unifiedjob.finished < '2026-10-09T13:00:00+00:00'" in query
 
 
+def test_sql_server_without_dab_registry_projects_null_organization_ansible_id():
+    db = _mssql_query_db(registry_present=False)
+    query = unified_jobs_dashboard(db=db, output=QueryOutput()).gather()
+
+    assert 'NULL AS organization_ansible_id' in query
+    assert 'org_resource' not in query
+    assert 'OBJECT_ID' not in query
+    assert '::text' not in query
+
+
 @pytest.mark.parametrize('job_ids', [[], [7, 3, 7], list(range(2200))], ids=['empty', 'duplicates', 'large'])
 def test_sql_server_job_ids_use_bound_json_with_pagination(job_ids):
     class CapturingOutput:
         def sql(self, db, query, params=None):
             return query, params
 
-    db = SimpleNamespace(vendor='microsoft')
+    db = _mssql_query_db()
     query, params = unified_jobs_dashboard(db=db, job_ids=job_ids, after_id=2, batch_size=5, output=CapturingOutput()).gather()
 
     assert 'SELECT TOP (5)' in query
