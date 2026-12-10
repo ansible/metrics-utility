@@ -135,57 +135,26 @@ class ReportRenewalGuidance(Base):
             return dataframe[~mask]
 
     def _ephemeral_mask(self, dataframe):
-        """Boolean mask selecting ephemeral hosts.
-
-        A host is ephemeral when its automation lifespan is short *and* it
-        first automated long enough ago to have been observed for a full
-        ephemeral window.
-
-        Immutable-infrastructure fleets recycle a hostname (or share a single
-        machine_id / connection:local identity) so the whole fleet collapses to
-        one HostMetric record whose first/last automation span the entire
-        year, even though each incarnation lived only days. Dividing the total
-        automated span by the number of incarnations (one soft-deletion each,
-        plus the currently-live instance) recovers the true per-incarnation
-        lifespan, so these hosts are classified as ephemeral instead of being
-        mis-billed as long-lived standard nodes (AAP-88193, defect 1).
-        """
-        # Host's first automation must be older than the ephemeral threshold
-        # to be considered ephemeral.
-        ephemeral_threshold = (
-            pd.to_datetime(datetime.datetime.now() - datetime.timedelta(days=self.ephemeral_days - 1), format='ISO8601')
-            .replace(hour=0, minute=0, second=0, microsecond=0)
-            .tz_localize(None)
-        )
+        """Apply the short-span rule and, for a single hostname, the recycling estimate."""
+        ephemeral_threshold = pd.Timestamp(self.extra_params['until_date']).normalize() - pd.Timedelta(days=self.ephemeral_days - 1)
 
         days_automated = dataframe['days_automated']
 
-        # Incarnations = number of times the identity was (re)created: one per
-        # soft-deletion, plus one for the currently-live instance.
+        # A soft deletion is a lifecycle signal, not proof of a VM rebuild. Never
+        # divide a merged span by the combined deletions of independent metrics.
         incarnations = dataframe['deleted_counter'].fillna(0).astype('int64')
         incarnations = incarnations + (~dataframe['deleted']).astype('int64')
         incarnations = incarnations.clip(lower=1)
         per_incarnation_days = days_automated / incarnations
 
         short_lived = days_automated <= self.ephemeral_days
-        recycled_short = per_incarnation_days <= self.ephemeral_days
+        recycled_short = (dataframe.get('hostmetric_record_count', 0) == 1) & (per_incarnation_days <= self.ephemeral_days)
         old_enough = dataframe['first_automation'] <= ephemeral_threshold
 
         return (short_lived | recycled_short) & old_enough
 
     def _flag_suspect_merges(self, dataframe):
-        """Boolean mask flagging deduped records that look like *false* collapses.
-
-        The renewal deduplicator merges HostMetric rows sharing an
-        ansible_machine_id (or connection:local identity). When several
-        distinct hostnames fold into one record with no product serial to
-        justify the merge and at most one shared machine_id, the collapse is
-        almost certainly a documented false positive (shared execution
-        environment / connection:local) rather than a genuine duplicate.
-        Flagging these lets the report surface how many host identities may
-        have been under-counted without changing deduplication itself
-        (AAP-88193, defects 2 & 3).
-        """
+        """Flag multi-name merges supported by a single machine ID and no hardware serial."""
         required = {'hostnames', 'ansible_product_serials', 'ansible_machine_ids'}
         if dataframe.empty or not required.issubset(dataframe.columns):
             return pd.Series(False, index=dataframe.index)
@@ -199,7 +168,7 @@ class ReportRenewalGuidance(Base):
         n_serials = dataframe['ansible_product_serials'].apply(_count)
         n_mids = dataframe['ansible_machine_ids'].apply(_count)
 
-        return (n_names > 1) & (n_serials == 0) & (n_mids <= 1)
+        return (n_names > 1) & (n_serials == 0) & (n_mids == 1)
 
     def df_deleted_managed_nodes_query(self, dataframe):
         return dataframe[dataframe['deleted']]
@@ -208,6 +177,9 @@ class ReportRenewalGuidance(Base):
         intervals = []
         current_start = start_date
         current_end = current_start + datetime.timedelta(days=interval_size) - datetime.timedelta(microseconds=1)
+
+        if start_date <= end_date < current_end:
+            return [(start_date, end_date)]
 
         while current_end <= end_date:
             intervals.append((current_start, current_end))
@@ -228,15 +200,20 @@ class ReportRenewalGuidance(Base):
 
         ephemeral_usage_intervals = []
         intervals = self.get_intervals(start_date, end_date, self.ephemeral_days)
+        first = host_metric_dataframe['first_automation']
+        last = host_metric_dataframe['last_automation']
+        names = host_metric_dataframe['hostname']
         for window_start, window_end in intervals:
-            filtered = host_metric_dataframe[
-                (host_metric_dataframe['last_automation'] >= window_start) & (host_metric_dataframe['first_automation'] <= window_end)
-            ]
+            # Only the endpoints are observed automation dates. The intervening
+            # span bounds possible activity but can contain long recycling gaps.
+            observed = first.between(window_start, window_end) | last.between(window_start, window_end)
+            possible = (last >= window_start) & (first <= window_end)
             ephemeral_usage_intervals.append(
                 {
                     'window_start': window_start,
                     'window_end': window_end,
-                    'ephemeral_hosts': filtered['hostname'].nunique(),
+                    'ephemeral_hosts': names[observed].nunique(),
+                    'possible_hosts': names[possible | observed].nunique(),
                 }
             )
 
@@ -291,15 +268,19 @@ class ReportRenewalGuidance(Base):
 
             # Ephemeral automated hosts maximum concurrent usage in defined interval"
             ccsp_report_item = {
-                'description': 'Ephemeral automated hosts maximum\nconcurrent usage in defined interval',
+                'description': 'Peak ephemeral hosts in a window\n(observed automation dates)',
                 'quantity_consumed': ephemeral_usage_dataframe['ephemeral_hosts'].max(),
             }
             ccsp_report.append(ccsp_report_item)
 
-            # Merge-suspect host records: deduped records where several distinct
-            # hostnames collapsed with no serial and <=1 shared machine_id. Each
-            # may hide multiple distinct ephemeral hosts under-counted by
-            # deduplication (AAP-88193, defects 2 & 3).
+            ccsp_report.append(
+                {
+                    'description': 'Peak ephemeral hosts in a window\n(upper estimate from lifecycle spans)',
+                    'quantity_consumed': ephemeral_usage_dataframe['possible_hosts'].max(),
+                }
+            )
+
+            # Connection details may be missing, so surface ambiguous machine-ID merges.
             ccsp_report_item = {
                 'description': 'Merge-suspect host records\n(may hide distinct ephemeral hosts)',
                 'quantity_consumed': int(self._flag_suspect_merges(dataframe).sum()),
@@ -403,6 +384,11 @@ class ReportRenewalGuidance(Base):
                 'ansible_machine_ids': 'Machine UUIDs',
             }
         )
+        if self.ephemeral_days:
+            ccsp_report_dataframe['Ephemeral inferred from soft deletions'] = (
+                self._ephemeral_mask(dataframe) & (dataframe['days_automated'] > self.ephemeral_days)
+            ).to_numpy()
+            ccsp_report_dataframe['Suspect machine ID merge'] = self._flag_suspect_merges(dataframe).to_numpy()
 
         row_counter = 0
         rows = dataframe_to_rows(ccsp_report_dataframe, index=False)
@@ -435,6 +421,7 @@ class ReportRenewalGuidance(Base):
                 'window_start',
                 'window_end',
                 'ephemeral_hosts',
+                'possible_hosts',
             ]
         )
 
@@ -442,7 +429,8 @@ class ReportRenewalGuidance(Base):
             columns={
                 'window_start': 'Start of the\nephemeral window',
                 'window_end': 'End of the\nephemeral window',
-                'ephemeral_hosts': 'Ephemeral automated hosts',
+                'ephemeral_hosts': 'Ephemeral hosts with observed automation',
+                'possible_hosts': 'Ephemeral hosts (upper estimate)',
             }
         )
 

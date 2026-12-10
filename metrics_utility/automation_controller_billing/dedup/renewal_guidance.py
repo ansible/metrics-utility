@@ -21,6 +21,12 @@ class BaseDedupRenewal:
 
     def _cleanup_null_values(self):
         """Clean up null-like values in key fields."""
+        # For an explicitly local connection these describe the execution environment,
+        # not the inventory target. Never use them to link otherwise distinct names.
+        if 'ansible_connection_variable' in self.dataframe:
+            local = self.dataframe['ansible_connection_variable'].isin(('local', 'ansible.builtin.local', 'ansible.legacy.local'))
+            self.dataframe.loc[local, ['ansible_host_variable', 'ansible_product_serial', 'ansible_machine_id']] = None
+
         # Cleanup ansible_host_variable
         self.dataframe['ansible_host_variable'] = self.dataframe['ansible_host_variable'].replace('', None)
 
@@ -41,6 +47,9 @@ class BaseDedupRenewal:
         if dupes_clean is None:
             dupes_clean = dupes
 
+        # Controller has one HostMetric per hostname. The inventory join can repeat
+        # that metric with different facts; those facts are useful, its counters are not additive.
+        metrics = dupes if len(dupes) == 1 else dupes.drop_duplicates('hostname')
         return {
             'hostname': latest_hostname,
             'hostmetric_record_count': dupes['hostname'].nunique(),
@@ -53,8 +62,8 @@ class BaseDedupRenewal:
             'deleted': min(dupes['deleted']),
             'first_automation': min(dupes['first_automation']),
             'last_automation': max(dupes['last_automation']),
-            'automated_counter': sum(dupes['automated_counter']),
-            'deleted_counter': sum(dupes['deleted_counter']),
+            'automated_counter': metrics['automated_counter'].sum(),
+            'deleted_counter': metrics['deleted_counter'].sum(),
             'last_deleted': max(dupes['last_deleted']),
         }
 

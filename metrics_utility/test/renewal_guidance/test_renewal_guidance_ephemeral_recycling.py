@@ -38,6 +38,7 @@ _COLUMNS = [
     'deleted',
     'deleted_counter',
     'hostnames',
+    'hostmetric_record_count',
     'ansible_product_serials',
     'ansible_machine_ids',
 ]
@@ -83,6 +84,7 @@ def _row(hostname, first, last, deleted=False, deleted_counter=0, hostnames=None
         'deleted': deleted,
         'deleted_counter': deleted_counter,
         'hostnames': hostnames if hostnames is not None else hostname,
+        'hostmetric_record_count': len(hostnames.split(', ')) if hostnames else 1,
         'ansible_product_serials': serials,
         'ansible_machine_ids': mids,
     }
@@ -135,6 +137,17 @@ def test_short_span_single_incarnation_still_ephemeral(report_instance):
     )
     ephemeral = report_instance.df_managed_nodes_query(df, ephemeral=True)
     assert 'short-dev' in ephemeral['hostname'].values
+
+
+def test_recycling_estimate_requires_one_mature_identity(report_instance):
+    df = _frame(
+        [
+            _row('aliases', _OLD, _OLD + dt_actual.timedelta(days=100), deleted_counter=10, hostnames='a, b', mids='ee'),
+            _row('new', dt_actual.datetime(2025, 6, 1), dt_actual.datetime(2025, 6, 2), deleted_counter=10),
+        ]
+    )
+    assert report_instance.df_managed_nodes_query(df, ephemeral=True).empty
+    assert report_instance._flag_suspect_merges(df).tolist() == [True, False]
 
 
 def test_ephemeral_and_standard_are_exact_complements(report_instance):
@@ -251,13 +264,15 @@ def test_build_data_section_emits_merge_suspect_row(report_instance):
             ),
         ]
     )
-    ephemeral_usage = pd.DataFrame({'ephemeral_hosts': [1, 2]})
+    ephemeral_usage = pd.DataFrame({'ephemeral_hosts': [1, 2], 'possible_hosts': [2, 3]})
     ws = Workbook().active
 
     next_row = report_instance._build_data_section(1, ws, df, ephemeral_usage)
 
     # The section returns the next free row and renders the new summary lines.
     assert next_row > 1
-    descriptions = {row[0].value for row in ws.iter_rows(min_col=1, max_col=1) if row[0].value}
-    assert any('Merge-suspect host records' in d for d in descriptions)
-    assert 'Ephemeral automated hosts total' in descriptions
+    quantities = dict(ws.values)
+    assert quantities['Merge-suspect host records\n(may hide distinct ephemeral hosts)'] == 1
+    assert quantities['Ephemeral automated hosts total'] == 2
+    assert quantities['Peak ephemeral hosts in a window\n(observed automation dates)'] == 2
+    assert quantities['Peak ephemeral hosts in a window\n(upper estimate from lifecycle spans)'] == 3

@@ -154,7 +154,7 @@ flowchart TD
     Quantities --> Core[Usage Reporting\nalways built]
     Lifecycle --> Active[Managed nodes\nmanaged_nodes; on by default]
     Lifecycle --> Deleted[Deleted Managed nodes\nsame flag; on by default]
-    Ephemeral[--ephemeral threshold\nexecution date and report interval] -. when supplied .-> Classify[Ephemeral classification\nand sliding-window peak]
+    Ephemeral[--ephemeral threshold\nreport interval and end date] -. when supplied .-> Classify[Ephemeral classification\nand sliding-window peak]
     Lifecycle -.-> Classify
     Classify -. changes summary quantities .-> Core
 ```
@@ -169,7 +169,7 @@ additional report inputs.
 The CLI collects with the report's `since` and **no upper bound**, then applies
 the last-automation filter above. `until` controls the displayed report period
 and ephemeral windows, not that lifecycle query. Ephemeral classification also
-depends on execution date; see the detail tree below.
+uses the report end date; see the detail tree below.
 
 ## Smaller sheet dependency trees
 
@@ -385,29 +385,44 @@ flowchart LR
 ```
 
 With `--ephemeral=Ndays` (or another supported duration), the same input is
-classified by `days_automated <= N` and an execution-date-based first-automation
-threshold. Peak usage also needs the requested report interval:
+eligible once first automation is on or before the report end date minus `N-1`
+days. An eligible identity is ephemeral if its automation span is at most `N`
+days. For a **single HostMetric** the report also estimates the average span
+as `days_automated / max(1, deleted_counter + (1 if live else 0))`. A soft
+deletion is a Controller lifecycle signal, not proof of a machine rebuild.
+Recycling without a recorded deletion cannot be inferred. Joining multiple
+inventory hosts to the same HostMetric does not multiply its counters.
 
 ```mermaid
 flowchart TD
     Input[Deduped lifecycle records\nfirst/last automation and deleted state] --> Classify[days_automated + first-automation age threshold]
-    Now[--ephemeral N and execution date] --> Classify
+    End[--ephemeral N and report end date] --> Classify
     Classify --> Active[Non-deleted, non-ephemeral]
     Active --> Managed[Managed nodes\nmanaged_nodes flag]
-    Classify --> Ephemeral[Non-deleted, ephemeral]
+    Classify --> Ephemeral[Ephemeral, including soft-deleted]
     Ephemeral --> Detail[Managed nodes ephemeral\nmanaged_nodes flag]
     Classify --> History[Ephemeral lifecycle records\ninclude deleted representatives]
     Period[Report since/until + N] --> Windows[Slide N-day windows by one day]
     History --> Windows
-    Windows --> Peak[Maximum overlapping distinct representatives\nUsage Reporting quantity]
+    Windows --> Peak[Peak distinct hosts with observed automation\nand upper estimate from lifecycle spans]
     Windows --> Usage[Managed nodes ephemeral usage\nper-window counts; managed_nodes flag]
     Input --> Deleted[Deleted Managed nodes\nmanaged_nodes flag]
 ```
 
-The peak calculation runs for Usage Reporting even if detail sheets are
-disabled. `Deleted Managed nodes` continues to include all deleted groups,
-not only ephemeral ones. No additional collector is needed for any of these
-sheets.
+Each window counts a hostname once. The **observed** count requires a first or
+last automation timestamp inside the window. The **upper estimate** also
+counts identities whose span crosses the window; they might have been idle or
+deleted throughout it. These bound rolling-window usage of the classified
+identities, not simultaneous running machines. When the report period is
+shorter than `N`, its full period is one partial window. The summary shows the
+maximum of each column even when detail sheets are disabled.
+
+The ephemeral total and list include soft-deleted hosts, which also appear
+under Deleted; those quantities must not be added. For explicit local
+connections the execution environment's address, serial and machine ID are
+not target identity keys. Where connection metadata is unavailable, a merge of
+several names sharing one machine ID without a serial is reported as suspect.
+The warning counts merged records, not the number of hidden hosts.
 
 ## Current loading gates
 
