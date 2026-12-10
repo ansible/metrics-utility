@@ -1,6 +1,6 @@
 """Test suite for collector utility helper functions."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -359,6 +359,17 @@ class TestDateWhere:
 
         assert result == 'true'
 
+    def test_sql_server_empty_window_uses_a_valid_predicate(self):
+        assert date_where('date_field', None, None, vendor='microsoft') == '1=1'
+
+    def test_sql_server_window_is_normalized_to_utc(self):
+        eastern = timezone(timedelta(hours=-5))
+        since = datetime(2026, 10, 9, 7, tzinfo=eastern)
+        until = datetime(2026, 10, 9, 8, tzinfo=eastern)
+        assert date_where('finished', since, until, vendor='microsoft') == (
+            "( finished >= '2026-10-09T12:00:00+00:00' AND finished < '2026-10-09T13:00:00+00:00' )"
+        )
+
     def test_rejects_naive_since(self):
         with pytest.raises(ValueError, match='since must be timezone-aware'):
             date_where('field', datetime(2024, 1, 1), None)
@@ -461,3 +472,38 @@ class TestAsIntList:
     def test_rejects_non_integers_and_out_of_range(self, values):
         with pytest.raises(ValueError, match=r'^job_ids must contain integers'):
             as_int_list(values, 'job_ids')
+
+
+class TestDecodeSqlServerArrayColumns:
+    """SQL Server emits PostgreSQL array text; DataFrame output must match PostgreSQL arrays."""
+
+    def test_decodes_array_text_into_integer_list(self):
+        from metrics_utility.library.collectors.util import decode_sql_server_array_columns
+
+        frame = pd.DataFrame({'nodes': ['{2,3}'], 'empty': [None]})
+        result = decode_sql_server_array_columns(frame, ('nodes', 'empty'))
+
+        assert result.iloc[0]['nodes'] == [2, 3]
+        assert result.iloc[0]['empty'] is None
+
+    def test_empty_array_text_decodes_to_empty_list(self):
+        from metrics_utility.library.collectors.util import decode_sql_server_array_columns
+
+        frame = pd.DataFrame({'nodes': ['{}']})
+
+        assert decode_sql_server_array_columns(frame, ('nodes',)).iloc[0]['nodes'] == []
+
+    def test_rejects_text_that_is_not_array_text(self):
+        from metrics_utility.library.collectors.util import decode_sql_server_array_columns
+
+        frame = pd.DataFrame({'nodes': ['[2,3]']})
+
+        with pytest.raises(ValueError, match='unexpected SQL Server array text'):
+            decode_sql_server_array_columns(frame, ('nodes',))
+
+    def test_leaves_csv_file_paths_untouched(self):
+        from metrics_utility.library.collectors.util import decode_sql_server_array_columns
+
+        files = ['/tmp/a.csv']
+
+        assert decode_sql_server_array_columns(files, ('nodes',)) == files

@@ -28,6 +28,39 @@ def task_executions_service(*, db=None, since=None, until=None, output=Dataframe
         since = since if since is not None else today_midnight - timedelta(days=1)
         until = until if until is not None else today_midnight
 
+    if getattr(db, 'vendor', None) == 'microsoft':
+        # Django stores SQL Server DateTimeField values in UTC without an offset.
+        start = since.astimezone(UTC).replace(tzinfo=None) if since.utcoffset() is not None else since
+        end = until.astimezone(UTC).replace(tzinfo=None) if until.utcoffset() is not None else until
+        # Return native timestamps so the CSV output adapter can match PostgreSQL COPY.
+        query = f"""
+            SELECT
+                started_at,
+                completed_at,
+                CASE j.[type]
+                    WHEN 0 THEN 'null'
+                    WHEN 1 THEN '"' + REPLACE(STRING_ESCAPE(j.[value], 'json'), '\\/', '/') + '"'
+                    ELSE j.[value]
+                END AS collector_type
+            FROM tasks_taskexecution
+            CROSS APPLY OPENJSON(CASE WHEN ISJSON(result_data) = 1 THEN result_data ELSE '{{}}' END) AS j
+            WHERE j.[key] COLLATE Latin1_General_100_BIN2 = N'collector_type'
+              AND DATALENGTH(j.[key]) = DATALENGTH(N'collector_type')
+              AND started_at >= '{start.isoformat()}'
+              AND started_at < '{end.isoformat()}'
+            ORDER BY collector_type
+        """
+        # Django-managed psycopg connections return JSONB as text, not decoded
+        # Python values. Keep that representation for the service and CSV output.
+        result = output.sql(db, query)
+        # Keep UTC datetime dtype even when a DataFrame column is empty or all NULL.
+        import pandas as pd
+
+        if isinstance(result, pd.DataFrame):
+            for column in ('started_at', 'completed_at'):
+                result[column] = pd.to_datetime(result[column], utc=True)
+        return result
+
     query = f"""
         SELECT
             started_at,

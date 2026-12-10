@@ -1,11 +1,15 @@
 """Collector for workflow job node run data."""
 
-from ..util import DataframeOutput, collector, date_where
+from ..util import DataframeOutput, collector, date_where, decode_sql_server_array_columns
 
 
 @collector
 def workflow_job_node_table(*, db=None, since=None, until=None, output=DataframeOutput()):
     """Return workflow job nodes filtered by modified time, with success/failure/always edges."""
+    vendor = getattr(db, 'vendor', None)
+    aggregate = (
+        "'{' + STRING_AGG(CAST(to_workflowjobnode_id AS NVARCHAR(MAX)), ',') + '}'" if vendor == 'microsoft' else 'ARRAY_AGG(to_workflowjobnode_id)'
+    )
     query = f"""
         SELECT
             main_workflowjobnode.id,
@@ -22,21 +26,22 @@ def workflow_job_node_table(*, db=None, since=None, until=None, output=Dataframe
             main_workflowjobnode.all_parents_must_converge
         FROM main_workflowjobnode
         LEFT JOIN (
-            SELECT from_workflowjobnode_id, ARRAY_AGG(to_workflowjobnode_id) AS nodes
+            SELECT from_workflowjobnode_id, {aggregate} AS nodes
             FROM main_workflowjobnode_success_nodes
             GROUP BY from_workflowjobnode_id
         ) success_nodes ON main_workflowjobnode.id = success_nodes.from_workflowjobnode_id
         LEFT JOIN (
-            SELECT from_workflowjobnode_id, ARRAY_AGG(to_workflowjobnode_id) AS nodes
+            SELECT from_workflowjobnode_id, {aggregate} AS nodes
             FROM main_workflowjobnode_failure_nodes
             GROUP BY from_workflowjobnode_id
         ) failure_nodes ON main_workflowjobnode.id = failure_nodes.from_workflowjobnode_id
         LEFT JOIN (
-            SELECT from_workflowjobnode_id, ARRAY_AGG(to_workflowjobnode_id) AS nodes
+            SELECT from_workflowjobnode_id, {aggregate} AS nodes
             FROM main_workflowjobnode_always_nodes
             GROUP BY from_workflowjobnode_id
         ) always_nodes ON main_workflowjobnode.id = always_nodes.from_workflowjobnode_id
-        WHERE {date_where('main_workflowjobnode.modified', since, until)}
+        WHERE {date_where('main_workflowjobnode.modified', since, until, vendor=vendor)}
         ORDER BY main_workflowjobnode.id ASC
     """
-    return output.sql(db, query)
+    result = output.sql(db, query)
+    return decode_sql_server_array_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result

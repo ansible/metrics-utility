@@ -1,11 +1,15 @@
 """Collector output helpers, SQL execution utilities, and the ``@collector`` decorator."""
 
+import csv
+import io
 import operator
+import os
 import sys
 import tempfile
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 
 from ..csv_file_splitter import CsvFileSplitter
 
@@ -27,6 +31,31 @@ class DataframeOutput:
             pandas DataFrame with the query results.
         """
         return _copy_table_pandas(db, query, params)
+
+    def sql_mapped(self, db, query, mapper, *, private_columns, params=None):
+        """Map rows before constructing a DataFrame, excluding private source columns."""
+        import pandas as pd
+
+        with _mapped_query(db, query, mapper, private_columns, params) as (columns, rows):
+            return pd.DataFrame(list(rows), columns=columns)
+
+    def sql_keyset_mapped(self, db, build_page, next_marker, mapper, *, private_columns, page_size=10000):
+        """Fetch sanitized keyset pages without retaining private columns."""
+        import pandas as pd
+
+        marker = None
+        frames = []
+        while True:
+            query, params = build_page(marker, page_size)
+            frame = self.sql_mapped(db, query, mapper, private_columns=private_columns, params=params)
+            if not frame.empty:
+                frames.append(frame)
+            if len(frame) < page_size:
+                break
+            marker = next_marker(frame.iloc[-1])
+        if not frames:
+            return frame
+        return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
 
     def sql_keyset(self, db, build_page, next_marker, page_size=10000):
         """Fetch a keyset-paginated result set and return it as a single DataFrame.
@@ -160,15 +189,36 @@ class CollectionOutput(DictOutput):
 
     def sql(self, db, query, params=None):
         filespec = tempfile.mktemp(dir=self.full_path)  # NOT mkstemp - this is a prefix, can't have it get created
+        if getattr(db, 'vendor', None) == 'microsoft':
+            return _stream_table_files(db, query, filespec, params)
         return _copy_table_files(db, query, filespec, params)
 
-    def sql_keyset(self, db, build_page, next_marker, page_size=10000):
-        """Stream the full result set to CSV files via a single COPY.
+    def sql_mapped(self, db, query, mapper, *, private_columns, params=None):
+        """Stream mapped rows to CSV without writing private source columns."""
+        filespec = tempfile.mktemp(dir=self.full_path)  # This is a prefix used by CsvFileSplitter.
+        file = CsvFileSplitter(filespec=filespec)
+        is_sql_server = getattr(db, 'vendor', None) == 'microsoft'
+        try:
+            with _mapped_query(db, query, mapper, private_columns, params) as (columns, rows):
+                writer = _csv_file_writer(file, columns)
+                for row in rows:
+                    _write_csv_row(file, writer, _sql_server_csv_row(row) if is_sql_server else row)
+        except BaseException:
+            file.currentfile.close()
+            raise
+        return file.file_list(keep_empty=True)
 
-        COPY streams rows server-side without materialising them, so keyset
+    def sql_keyset_mapped(self, db, build_page, next_marker, mapper, *, private_columns, page_size=10000):
+        """Stream sanitized rows without pagination for CSV output."""
+        query, params = build_page(None, None)
+        return self.sql_mapped(db, query, mapper, private_columns=private_columns, params=params)
+
+    def sql_keyset(self, db, build_page, next_marker, page_size=10000):
+        """Stream the full result set to CSV files using a single query.
+
+        PostgreSQL uses COPY; SQL Server reads bounded cursor batches. Keyset
         pagination is unnecessary here: the whole result set is requested in one
-        query (no marker, no LIMIT). *next_marker* and *page_size* are accepted for
-        interface parity with :meth:`DataframeOutput.sql_keyset` and ignored.
+        query (no marker, no LIMIT). *next_marker* and *page_size* are ignored.
 
         Args:
             db: Django database connection.
@@ -181,17 +231,17 @@ class CollectionOutput(DictOutput):
             List of CSV file paths.
         """
         query, params = build_page(None, None)
-        filespec = tempfile.mktemp(dir=self.full_path)  # NOT mkstemp - this is a prefix, can't have it get created
-        return _copy_table_files(db, query, filespec, params)
+        return self.sql(db, query, params)
 
 
-def date_where(field, since, until):
+def date_where(field, since, until, *, vendor=None):
     """Build a SQL WHERE clause fragment that filters *field* to the [since, until) window.
 
     Args:
         field: Column name (should be a hardcoded literal, not user input).
         since: Optional timezone-aware datetime for the inclusive lower bound.
         until: Optional timezone-aware datetime for the exclusive upper bound.
+        vendor: Django database vendor, when known.
 
     Returns:
         SQL fragment string (e.g. ``"( created >= '…' AND created < '…' )"``),
@@ -207,6 +257,10 @@ def date_where(field, since, until):
         if value is not None and value.tzinfo is None:
             raise ValueError(f'date_where: {name} must be timezone-aware')
 
+    if vendor == 'microsoft':
+        since = since.astimezone(UTC) if since is not None else None
+        until = until.astimezone(UTC) if until is not None else None
+
     if since and until:
         return f"( {field} >= '{since.isoformat()}' AND {field} < '{until.isoformat()}' )"
 
@@ -216,7 +270,57 @@ def date_where(field, since, until):
     if until:
         return f"( {field} < '{until.isoformat()}' )"
 
-    return 'true'
+    return '1=1' if vendor == 'microsoft' else 'true'
+
+
+def decode_sql_server_json_columns(result, columns):
+    """Restore PostgreSQL-decoded JSON values in DataFrame collector output."""
+    import json
+
+    import pandas as pd
+
+    if isinstance(result, pd.DataFrame):
+
+        def decode(value):
+            if isinstance(value, str):
+                return json.loads(value)
+            if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
+                return None
+            return value
+
+        for column in columns:
+            result[column] = result[column].map(decode)
+    return result
+
+
+def decode_sql_server_array_columns(result, columns):
+    """Restore PostgreSQL array values in DataFrame collector output.
+
+    SQL Server collectors emit PostgreSQL array text (``{2,3}``) so that CSV
+    output matches PostgreSQL's COPY output. DataFrame output is decoded back to
+    Python lists, matching PostgreSQL array columns.
+
+    Kept separate from ``decode_sql_server_json_columns``: that decoder handles
+    genuine JSON values (which may be objects starting with ``{``), so it cannot
+    also treat ``{...}`` as an array.
+    """
+    import pandas as pd
+
+    if isinstance(result, pd.DataFrame):
+
+        def decode(value):
+            if isinstance(value, str):
+                if not (value.startswith('{') and value.endswith('}')):
+                    raise ValueError('unexpected SQL Server array text')
+                inner = value[1:-1]
+                return [int(item) for item in inner.split(',')] if inner else []
+            if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
+                return None
+            return value
+
+        for column in columns:
+            result[column] = result[column].map(decode)
+    return result
 
 
 def _is_dataframe(values) -> bool:
@@ -348,6 +452,19 @@ def ensure_functions(db):
             cursor.execute(_yaml_json_functions(missing))
 
 
+def host_functions_available(db):
+    """Check whether both PostgreSQL host helpers resolve on the current search path."""
+    with db.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                to_regprocedure('metrics_utility_parse_yaml_field(text,text)') IS NOT NULL,
+                to_regprocedure('metrics_utility_is_valid_json(text)') IS NOT NULL
+            """
+        )
+        return all(cursor.fetchone())
+
+
 def _copy_table_files(db, query, filespec, params=None):
     file = CsvFileSplitter(filespec=filespec)
 
@@ -360,6 +477,72 @@ def _copy_table_files(db, query, filespec, params=None):
                 file.write(byte_data.decode())
 
     return file.file_list(keep_empty=True)
+
+
+def _stream_table_files(db, query, filespec, params=None):
+    """Write SQL Server results incrementally, without modifying the database."""
+    file = CsvFileSplitter(filespec=filespec)
+    try:
+        with db.cursor() as cursor:
+            if params is None:
+                cursor.execute(query)
+            else:
+                cursor.execute(query, params)
+            writer = _csv_file_writer(file, [description[0] for description in cursor.description])
+            while batch := cursor.fetchmany(16):
+                for row in batch:
+                    _write_csv_row(file, writer, _sql_server_csv_row(row))
+        return file.file_list(keep_empty=True)
+    except BaseException:
+        with suppress(OSError):
+            file.currentfile.close()
+        for filename in file.files:
+            with suppress(OSError):
+                os.remove(filename)
+        raise
+
+
+def _csv_file_writer(file, columns):
+    """Initialize a splitter with the complete, possibly multiline CSV header."""
+    buffer = io.StringIO(newline='')
+    csv.writer(buffer, lineterminator='\n', quoting=csv.QUOTE_NOTNULL).writerow(columns)
+    header = buffer.getvalue()
+    file.header = header[:-1]
+    file.write(header)
+    return csv.writer(file, lineterminator='\n', quoting=csv.QUOTE_NOTNULL)
+
+
+def _write_csv_row(file, writer, row):
+    """Use COPY-compatible nulls and boolean values in a CSV row."""
+    if len(row) == 1 and row[0] is None:
+        # csv.writer refuses a single unquoted empty field.
+        file.write('\n')
+    else:
+        writer.writerow('t' if value is True else 'f' if value is False else value for value in row)
+
+
+def _sql_server_utc_row(row):
+    """Restore UTC on naive Django SQL Server timestamps, leaving other values untouched.
+
+    pyodbc returns datetime2 as datetime, date as date, and time as time. Using
+    the value rather than the column name also handles aliases and expressions.
+    """
+    return tuple(value.replace(tzinfo=UTC) if isinstance(value, datetime) and value.utcoffset() is None else value for value in row)
+
+
+def _sql_server_csv_row(row):
+    """Render SQL Server timestamps like PostgreSQL COPY in an ISO/UTC session."""
+    formatted = []
+    for value in row:
+        if isinstance(value, datetime):
+            if value.utcoffset() is not None:
+                # datetimeoffset is an instant; converting it can change the date.
+                value = value.astimezone(UTC)
+            # Naive datetime2 values are UTC. COPY uses +00 and trims fractional zeros.
+            timestamp = value.replace(tzinfo=None).isoformat(sep=' ', timespec='microseconds')
+            value = timestamp.rstrip('0').removesuffix('.') + '+00'
+        formatted.append(value)
+    return formatted
 
 
 def _copy_table_pandas(db, query, params=None):
@@ -375,11 +558,38 @@ def _copy_table_pandas(db, query, params=None):
 
         # Fetch all rows
         rows = cursor.fetchall()
+        if getattr(db, 'vendor', None) == 'microsoft':
+            rows = [_sql_server_utc_row(row) for row in rows]
 
         # Create DataFrame
         df = pd.DataFrame(rows, columns=columns)
 
     return df
+
+
+@contextmanager
+def _mapped_query(db, query, mapper, private_columns, params=None):
+    """Yield mapped public rows while the database cursor is open."""
+    with db.cursor() as cursor:
+        if params is None:
+            cursor.execute(query)
+        else:
+            cursor.execute(query, params)
+        columns = [description[0] for description in cursor.description]
+        if len(set(columns)) != len(columns) or not set(private_columns).issubset(columns):
+            raise ValueError('mapped query has ambiguous or missing private columns')
+        public_columns = [column for column in columns if column not in private_columns]
+
+        def mapped_rows():
+            # Keep transient private source data bounded, including large host variables.
+            while batch := cursor.fetchmany(16):
+                for row in batch:
+                    if getattr(db, 'vendor', None) == 'microsoft':
+                        row = _sql_server_utc_row(row)
+                    mapped = mapper(dict(zip(columns, row, strict=True)))
+                    yield [mapped[column] for column in public_columns]
+
+        yield public_columns, mapped_rows()
 
 
 _YAML_JSON_FUNCTIONS = (

@@ -9,11 +9,12 @@ def controller_version_service(*, db=None, output=DataframeOutput()):
     Returns a list of controller versions found in main_instance table
     where enabled = true and version is not null/empty.
     """
-    query = """
+    enabled = '1' if getattr(db, 'vendor', None) == 'microsoft' else 'true'
+    query = f"""
         SELECT DISTINCT
             version as controller_version
         FROM main_instance
-        WHERE enabled = true
+        WHERE enabled = {enabled}
             AND version IS NOT NULL
             AND version != ''
             AND node_type IN ('control', 'hybrid')
