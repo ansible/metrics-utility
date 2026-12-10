@@ -5,6 +5,17 @@ import json
 from ..util import DataframeOutput, as_int, as_int_list, collector, date_where
 
 
+def _dab_registry_available(db):
+    """Return True if the DAB resource registry table exists (pre-DAB AWX does not have it)."""
+    if db is None:
+        # No connection to probe; emit the full query so callers/tests can inspect the SQL.
+        return True
+    with db.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('dab_resource_registry_resource')")
+        row = cursor.fetchone()
+    return row is not None and row[0] is not None
+
+
 @collector
 def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, batch_size=None, job_ids=None, output=DataframeOutput()):
     """Collect unified job records with additional fields required by the automation-reports dashboard.
@@ -16,6 +27,9 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
     Filters by ``finished`` timestamp (consistent with the anonymised rollup
     pipeline). Returns every unified job type and status; filtering is
     intentionally left to the caller so this collector can be reused broadly.
+
+    Emits ``organization_ansible_id`` (text) via a left join to the DAB resource registry
+    (NULL on pre-DAB AWX, detected by a ``to_regclass`` probe; skipped when *db* is None).
 
     Args:
         db: Django database connection.
@@ -76,6 +90,15 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
         launch_filter = "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')"
         label_value = 'CAST(l.label_id AS NVARCHAR(MAX))'
 
+    organization_uuid = 'NULL::text'
+    registry_joins = ''
+    if _dab_registry_available(db):
+        organization_uuid = 'org_resource.ansible_id::text'
+        registry_joins = """
+        LEFT JOIN django_content_type AS org_ct ON org_ct.app_label = 'main' AND org_ct.model = 'organization'
+        LEFT JOIN dab_resource_registry_resource AS org_resource
+            ON org_resource.content_type_id = org_ct.id AND org_resource.object_id = main_organization.id::text"""
+
     query = f"""
         SELECT{top}
             main_unifiedjob.id,
@@ -119,12 +142,13 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
              WHERE l.unifiedjob_id = main_unifiedjob.id) AS label_ids,
             (SELECT COUNT(*)
              FROM main_jobhostsummary
-             WHERE job_id = main_unifiedjob.id) AS num_hosts
+             WHERE job_id = main_unifiedjob.id) AS num_hosts,
+            {organization_uuid} AS organization_ansible_id
         FROM main_unifiedjob
         LEFT JOIN django_content_type ON main_unifiedjob.polymorphic_ctype_id = django_content_type.id
         LEFT JOIN main_job ON main_unifiedjob.id = main_job.unifiedjob_ptr_id
         LEFT JOIN main_inventory ON main_job.inventory_id = main_inventory.id
-        LEFT JOIN main_organization ON main_organization.id = main_unifiedjob.organization_id
+        LEFT JOIN main_organization ON main_organization.id = main_unifiedjob.organization_id{registry_joins}
         LEFT JOIN main_executionenvironment ON main_executionenvironment.id = main_unifiedjob.execution_environment_id
         LEFT JOIN main_project ON main_job.project_id = main_project.unifiedjobtemplate_ptr_id
         LEFT JOIN main_unifiedjobtemplate AS mut ON mut.id = main_unifiedjob.unified_job_template_id

@@ -7993,6 +7993,7 @@ CREATE INDEX main_jobeve_job_id_40a56d_idx ON ONLY public.main_jobevent USING bt
 --
 
 CREATE INDEX main_jobeve_job_id_51c382_idx ON ONLY public.main_jobevent USING btree (job_id, job_created, counter);
+
 --
 -- Name: main_jobevent_counter_uniq; Type: INDEX; Schema: public; Owner: awx
 --
@@ -8766,7 +8767,6 @@ CREATE INDEX main_team_member_role_id_a2f93dc9 ON public.main_team USING btree (
 --
 
 CREATE INDEX main_team_modified_by_id_9af533cd ON public.main_team USING btree (modified_by_id);
-
 --
 -- Name: main_team_organization_id_8b31bbc1; Type: INDEX; Schema: public; Owner: awx
 --
@@ -9401,7 +9401,7 @@ CREATE UNIQUE INDEX unique_global_user_assignment ON public.dab_rbac_roleuserass
 -- Name: unique_ip_address_not_empty; Type: INDEX; Schema: public; Owner: awx
 --
 
-CREATE UNIQUE INDEX unique_ip_address_not_empty ON public.main_instance USING btree (ip_address) WHERE (NOT ((ip_address)::text = ''::text));
+CREATE UNIQUE INDEX unique_ip_address_not_empty ON public.main_instance USING btree (ip_address) WHERE ((ip_address)::text > ''::text);
 
 --
 -- Name: unique_resource_content_type_object_id; Type: INDEX; Schema: public; Owner: awx
