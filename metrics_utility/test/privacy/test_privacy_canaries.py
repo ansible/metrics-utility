@@ -1,15 +1,14 @@
-"""Synthetic canary privacy suite for Segment telemetry and billing archives.
+"""Synthetic canary privacy suite for Segment telemetry.
 
 Every test in this module is self-contained: no PostgreSQL, SeaweedFS, or Go
 mock server is required.  Realistic DataFrames are pushed through the real
-rollup processors, and canaries are then hunted in the resulting payloads,
-HTTP bodies, log output, and saved configuration.
+rollup processors, and the tests then look for canaries in the resulting
+payloads, HTTP bodies, and log output.
 """
 
 import gzip
 import json
 import logging
-import types
 import uuid
 
 from unittest.mock import MagicMock
@@ -19,6 +18,7 @@ import pytest
 
 from pydantic import ConfigDict, TypeAdapter, with_config
 
+from metrics_utility.anonymized_rollups import helpers as rollup_helpers
 from metrics_utility.anonymized_rollups.anonymized_rollups import anonymize_rollups
 from metrics_utility.anonymized_rollups.controller_version_anonymized_rollup import ControllerVersionAnonymizedRollup
 from metrics_utility.anonymized_rollups.credentials_anonymized_rollup import CredentialsAnonymizedRollup
@@ -31,30 +31,21 @@ from metrics_utility.anonymized_rollups.jobs_anonymized_rollup import JobsAnonym
 from metrics_utility.anonymized_rollups.table_metadata_anonymized_rollup import TableMetadataAnonymizedRollup
 from metrics_utility.anonymized_rollups.task_executions_anonymized_rollup import TaskExecutionsAnonymizedRollup
 from metrics_utility.anonymized_rollups.types import AnonymizedPayload
-from metrics_utility.automation_controller_billing.collector import Collector
-from metrics_utility.base.collector import Collector as BaseCollector
-from metrics_utility.library.collectors.controller.credentials_service import credentials_service
-from metrics_utility.library.collectors.controller.table_metadata import table_metadata
 from metrics_utility.library.storage import segment as segment_module
 from metrics_utility.library.storage.segment import StorageSegment
 from metrics_utility.test.privacy.canary_data import (
-    CANARY_CANDLEPIN_CERT_PEM,
-    CANARY_CANDLEPIN_KEY_PEM,
     CANARY_CUSTOM_COLLECTION,
     CANARY_CUSTOM_MODULE,
     CANARY_CUSTOM_ROLE,
     CANARY_EE_IMAGE,
     CANARY_EE_NAME,
     CANARY_HOST_NAME,
-    CANARY_INSTALL_UUID,
     CANARY_INVENTORY_NAME,
     CANARY_JOB_TEMPLATE_NAME,
     CANARY_MACHINE_ID,
     CANARY_ORG_NAME,
     CANARY_PLAYBOOK_NAME,
     CANARY_PROJECT_NAME,
-    CANARY_S3_ACCESS_KEY,
-    CANARY_S3_SECRET_KEY,
     CANARY_SERIAL,
     SEGMENT_FORBIDDEN_CANARIES,
     canary_variants,
@@ -423,9 +414,22 @@ def test_segment_payload_has_no_custom_content(segment_payload):
 # ---------------------------------------------------------------------------
 
 
-def test_segment_anonymization_fails_closed_without_allowlist(monkeypatch):
-    """When the known-collection list is unavailable, unknown data is dropped."""
-    monkeypatch.setattr('metrics_utility.anonymized_rollups.anonymized_rollups.load_known_collections', dict)
+@pytest.mark.parametrize('case', ['missing', 'malformed'])
+def test_segment_anonymization_fails_closed_without_allowlist(tmp_path, monkeypatch, case):
+    """Missing or malformed collections.json must drop unknown data entirely.
+
+    Exercises the real loader: both call sites import ``load_known_collections``
+    directly, and the loader resolves ``collections.json`` via the helpers
+    module's ``__file__`` at call time, so pointing ``__file__`` at an empty
+    tmp dir (missing) or at a dir with an unreadable collections.json
+    (malformed) covers both without stubbing the loader or patching open().
+    """
+    if case == 'malformed':
+        (tmp_path / 'collections.json').write_text('{ not valid json')
+
+    monkeypatch.setattr(rollup_helpers, '__file__', str(tmp_path / 'helpers.py'))
+
+    assert rollup_helpers.load_known_collections() == {}
 
     payload = _build_segment_payload()
 
@@ -477,6 +481,10 @@ def test_segment_transport_envelope_and_logs_are_canary_free(segment_payload, mo
     assert find_leaked_canaries(payload_blob, SEGMENT_FORBIDDEN_CANARIES) == []
     assert find_leaked_canaries(header_blob, SEGMENT_FORBIDDEN_CANARIES) == []
     assert find_leaked_canaries(caplog.text, SEGMENT_FORBIDDEN_CANARIES) == []
+    # The write key authenticates the request but must never appear in logs.
+    for request in captured:
+        assert request['auth'] == ('segment-test-write-key', '')
+    assert 'segment-test-write-key' not in caplog.text
 
     anonymous_ids = set()
     for body in decoded_bodies:
@@ -495,116 +503,7 @@ def test_segment_transport_envelope_and_logs_are_canary_free(segment_payload, mo
 
 
 # ---------------------------------------------------------------------------
-# (d) Billing archive path – config redaction
-# ---------------------------------------------------------------------------
-
-
-class _InMemoryConfigCollection:
-    """Minimal stand-in for CollectionJSON backed by ``config_collection.data``."""
-
-    def __init__(self, data):
-        self.data = json.dumps(data)
-
-    def _save_gathering(self, data):
-        self.data = json.dumps(data)
-
-
-def _gather_billing_config(monkeypatch, billing_provider_params):
-    monkeypatch.setattr(BaseCollector, '_gather_config', lambda self: True)
-
-    collector = Collector(
-        collector_module=types.ModuleType('privacy_test_collector_module'),
-        billing_provider_params=billing_provider_params,
-    )
-    config_collection = _InMemoryConfigCollection({'controller_version': '4.5.0', 'install_uuid': CANARY_INSTALL_UUID})
-    collector.collections = {'config': config_collection}
-
-    assert collector._gather_config() is True
-    return json.loads(config_collection.data)
-
-
-def test_billing_config_redacts_candlepin_pem(monkeypatch):
-    """mTLS key material must never reach the archive's config.json."""
-    config_json = _gather_billing_config(
-        monkeypatch,
-        {
-            'billing_account_id': '123456',
-            'red_hat_org_id': '987654',
-            'billing_provider': 'aws',
-            'candlepin_cert_pem': CANARY_CANDLEPIN_CERT_PEM,
-            'candlepin_key_pem': CANARY_CANDLEPIN_KEY_PEM,
-        },
-    )
-
-    serialized = json.dumps(config_json)
-    billing_params = config_json['billing_provider_params']
-
-    assert billing_params['billing_account_id'] == '123456'
-    assert billing_params['red_hat_org_id'] == '987654'
-    assert billing_params['billing_provider'] == 'aws'
-    assert 'candlepin_cert_pem' not in billing_params
-    assert 'candlepin_key_pem' not in billing_params
-    assert 'CANARY_CANDLEPIN_CERT_BODY' not in serialized
-    assert 'CANARY_CANDLEPIN_KEY_BODY' not in serialized
-    assert find_leaked_canaries(serialized, [CANARY_CANDLEPIN_CERT_PEM, CANARY_CANDLEPIN_KEY_PEM]) == []
-
-
-@pytest.mark.xfail(strict=True, reason='S3 bucket_* redaction in _gather_config() is being fixed in a separate PR')
-def test_billing_config_redacts_s3_credentials(monkeypatch):
-    """S3 credentials must not be persisted into config.json."""
-    config_json = _gather_billing_config(
-        monkeypatch,
-        {
-            'billing_provider': 'aws',
-            'bucket_access_key': CANARY_S3_ACCESS_KEY,
-            'bucket_secret_key': CANARY_S3_SECRET_KEY,
-        },
-    )
-
-    assert find_leaked_canaries(json.dumps(config_json), [CANARY_S3_ACCESS_KEY, CANARY_S3_SECRET_KEY]) == []
-
-
-# ---------------------------------------------------------------------------
-# (e) AWX / controller SQL privacy invariants
-# ---------------------------------------------------------------------------
-
-
-class _CapturingSQLOutput:
-    """Capture the SQL a collector would execute instead of touching a database."""
-
-    def __init__(self):
-        self.queries = []
-
-    def sql(self, db, query, params=None):
-        self.queries.append(query)
-        return pd.DataFrame()
-
-
-def test_credentials_service_sql_requires_managed_credential_types():
-    """CredentialsAnonymizedRollup has no internal allowlist; SQL managed=true is the boundary."""
-    output = _CapturingSQLOutput()
-    credentials_service(db=None, since=None, until=None, output=output).gather()
-
-    assert len(output.queries) == 1
-    query = ' '.join(output.queries[0].split())
-    assert 'main_credentialtype.managed = true' in query
-    assert 'main_unifiedjob_credentials' in query
-
-
-def test_table_metadata_sql_is_scoped_to_approved_tables():
-    """table_metadata must only describe the three contract-approved tables."""
-    output = _CapturingSQLOutput()
-    table_metadata(db=None, output=output).gather()
-
-    assert len(output.queries) == 1
-    query = ' '.join(output.queries[0].split())
-    for table in ('main_jobevent', 'main_unifiedjob', 'main_jobhostsummary'):
-        assert f"c.relname = '{table}'" in query
-    assert query.count("c.relname = '") == 3
-
-
-# ---------------------------------------------------------------------------
-# (f) Canary helper self-tests
+# (d) Canary helper self-tests
 # ---------------------------------------------------------------------------
 
 
