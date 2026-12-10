@@ -24,7 +24,9 @@ class BaseDedupRenewal:
         # For an explicitly local connection these describe the execution environment,
         # not the inventory target. Never use them to link otherwise distinct names.
         if 'ansible_connection_variable' in self.dataframe:
-            local = self.dataframe['ansible_connection_variable'].isin(('local', 'ansible.builtin.local', 'ansible.legacy.local'))
+            # The SQL fallback for YAML can leave a quoted scalar in the frame.
+            connection = self.dataframe['ansible_connection_variable'].astype('string').str.strip().str.strip('\'"')
+            local = connection.isin(('local', 'ansible.builtin.local', 'ansible.legacy.local'))
             self.dataframe.loc[local, ['ansible_host_variable', 'ansible_product_serial', 'ansible_machine_id']] = None
 
         # Cleanup ansible_host_variable

@@ -9,14 +9,12 @@ deduplication:
 * Defect 4 - soft-deleted ephemeral hosts were absent from the "Ephemeral
   automated hosts total" (which excluded deleted rows) even though they were
   counted in the high-water mark, so the two figures disagreed.
-* Defects 2 & 3 - distinct hosts sharing a single machine_id (shared execution
-  environment / connection:local) are falsely collapsed by deduplication; the
-  report now flags such merge-suspect records so the under-count is visible.
+* Defects 2 & 3 - explicit local connections ignore execution-environment
+  identity during deduplication. The report flags ambiguous machine-ID merges
+  that remain when connection details are unavailable.
 """
 
 import datetime as dt_actual
-
-from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -45,28 +43,16 @@ _COLUMNS = [
 
 
 @pytest.fixture
-def report_instance(fixed_now):
-    """A ReportRenewalGuidance with datetime.now() pinned to fixed_now.
-
-    Mirrors the patching used by the existing query-method tests so the
-    ephemeral threshold (now - (ephemeral_days - 1)) is deterministic:
-    for fixed_now = 2025-06-03 the threshold date is 2025-05-05.
-    """
-    patch_target = 'metrics_utility.automation_controller_billing.report.report_renewal_guidance.datetime'
-    with patch(patch_target) as mock_datetime_module:
-        mock_datetime_module.datetime.now.return_value = fixed_now
-        mock_datetime_module.timedelta = dt_actual.timedelta
-        mock_datetime_module.timezone = MagicMock(spec=dt_actual.timezone)
-        mock_datetime_module.timezone.utc = dt_actual.UTC
-
-        extra_params = {
-            'ephemeral_days': EPHEMERAL_DAYS,
-            'price_per_node': 0.1,
-            'report_period': '2025-01-01,2025-06-03',
-            'since_date': '2025-01-01',
-            'until_date': '2025-06-03',
-        }
-        yield ReportRenewalGuidance(dataframes={'host_metric': _empty_frame()}, extra_params=extra_params)
+def report_instance():
+    """The report ends June 3, so May 5 is the inclusive 30-day maturity cutoff."""
+    extra_params = {
+        'ephemeral_days': EPHEMERAL_DAYS,
+        'price_per_node': 0.1,
+        'report_period': '2025-01-01,2025-06-03',
+        'since_date': '2025-01-01',
+        'until_date': '2025-06-03',
+    }
+    return ReportRenewalGuidance(dataframes={'host_metric': _empty_frame()}, extra_params=extra_params)
 
 
 def _empty_frame():
@@ -103,8 +89,16 @@ def _frame(rows):
     )
 
 
-# fixed_now = 2025-06-03; anything on/before 2025-05-05 satisfies "old enough".
-_OLD = dt_actual.datetime(2024, 6, 18)  # ~350 days before fixed_now
+_OLD = dt_actual.datetime(2024, 6, 18)  # ~350 days before the report end
+
+
+@pytest.mark.parametrize('until', ['2025-06-03T00:00:00Z', dt_actual.datetime.fromisoformat('2025-06-03T00:00:00+05:00')])
+def test_aware_report_end_preserves_calendar_cutoff(report_instance, until):
+    report_instance.extra_params['until_date'] = until
+    cutoff = dt_actual.datetime(2025, 5, 5)
+    later = cutoff + dt_actual.timedelta(days=1)
+    df = _frame([_row('mature', cutoff, cutoff), _row('too-new', later, later)])
+    assert report_instance.df_managed_nodes_query(df, ephemeral=True)['hostname'].tolist() == ['mature']
 
 
 def test_recycled_fleet_classified_ephemeral(report_instance):

@@ -369,8 +369,16 @@ def test_ephemeral_peak_from_controller_metrics(tmp_path, since, days_ago, expec
         cursor.executemany(
             'INSERT INTO main_host (id, inventory_id, name, variables, ansible_facts) VALUES (%s,%s,%s,%s,%s)',
             [
-                (i, i, name, '{"ansible_connection":"local","ansible_host":"localhost"}', '{"ansible_machine_id":"ee"}')
-                for i, name in enumerate(('recycled', 'middle', 'stable', 'stable'), start=1)
+                (i, i, name, variables, '{"ansible_machine_id":"ee"}')
+                for i, (name, variables) in enumerate(
+                    [
+                        ('recycled', "ansible_connection: 'local'\nansible_host: localhost"),
+                        ('middle', "ansible_connection: 'ansible.builtin.local'\nansible_host: localhost"),
+                        ('stable', "ansible_connection: 'ansible.legacy.local'\nansible_host: localhost"),
+                        ('stable', '{"ansible_connection":"local","ansible_host":"localhost"}'),
+                    ],
+                    start=1,
+                )
             ],
         )
         run_build_int({**env_vars, 'METRICS_UTILITY_SHIP_PATH': str(tmp_path)}, {'since': since, 'ephemeral': '30days', 'force': True})

@@ -136,7 +136,8 @@ class ReportRenewalGuidance(Base):
 
     def _ephemeral_mask(self, dataframe):
         """Apply the short-span rule and, for a single hostname, the recycling estimate."""
-        ephemeral_threshold = pd.Timestamp(self.extra_params['until_date']).normalize() - pd.Timedelta(days=self.ephemeral_days - 1)
+        report_end = pd.Timestamp(self.extra_params['until_date']).tz_localize(None).normalize()
+        ephemeral_threshold = report_end - pd.Timedelta(days=self.ephemeral_days - 1)
 
         days_automated = dataframe['days_automated']
 
