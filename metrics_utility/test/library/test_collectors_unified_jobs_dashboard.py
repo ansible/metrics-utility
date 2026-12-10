@@ -1,6 +1,6 @@
 import datetime
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -11,6 +11,28 @@ from django.db import connection
 from metrics_utility.library.collectors.controller.unified_jobs_dashboard import unified_jobs_dashboard
 from metrics_utility.library.collectors.util import CollectionOutput
 from metrics_utility.test.library.dashboard import reconcile_data
+
+
+def _ensure_content_type(cursor, app_label, model):
+    cursor.execute(
+        'INSERT INTO django_content_type (app_label, model) VALUES (%s, %s) ON CONFLICT (app_label, model) DO NOTHING',
+        [app_label, model],
+    )
+    cursor.execute('SELECT id FROM django_content_type WHERE app_label = %s AND model = %s', [app_label, model])
+    row = cursor.fetchone()
+    assert row is not None, f'Content type {app_label}.{model} was not found'
+    return row[0]
+
+
+def test_ensure_content_type_missing_raises():
+    cursor = Mock()
+    cursor.fetchone.return_value = None
+    with pytest.raises(AssertionError, match=r'Content type main\.organization was not found'):
+        _ensure_content_type(cursor, 'main', 'organization')
+
+
+def _ansible_id_by_job(frame):
+    return {row['id']: (None if pd.isna(row['organization_ansible_id']) else row['organization_ansible_id']) for _, row in frame.iterrows()}
 
 
 class TestUnifiedJobsDashboard:
@@ -333,3 +355,78 @@ class TestUnifiedJobsDashboardDatabase:
 
         frames = [pd.read_csv(path) for path in files]
         assert sorted(pd.concat(frames)['id']) == sorted(job_ids)
+
+    def test_organization_ansible_id_only_for_registered_organizations(self, reconcile_jobs):
+        """The registry join matches only the ``main.organization`` content type; other types/NULL orgs stay NULL without fanning out rows."""
+        registered_uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        other_uuid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        unregistered_uuid = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
+        service_uuid = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO main_organization (created, modified, description, name, max_hosts) VALUES (now(), now(), '', %s, 0) RETURNING id",
+                ['aap-103633-registered'],
+            )
+            registered_org_id = cursor.fetchone()[0]
+            cursor.execute(
+                "INSERT INTO main_organization (created, modified, description, name, max_hosts) VALUES (now(), now(), '', %s, 0) RETURNING id",
+                ['aap-103633-unregistered'],
+            )
+            unregistered_org_id = cursor.fetchone()[0]
+            org_ct_id = _ensure_content_type(cursor, 'main', 'organization')
+            other_ct_id = _ensure_content_type(cursor, 'main', 'unifiedjobtemplate')
+            registry_rows = [
+                # The proper match: organization content type + the org PK cast to text.
+                (str(registered_org_id), registered_uuid, org_ct_id),
+                # Same object_id under an unrelated content type: must not match or fan out.
+                (str(registered_org_id), other_uuid, other_ct_id),
+                # Unrelated content type for the unregistered org: must not match either.
+                (str(unregistered_org_id), unregistered_uuid, other_ct_id),
+            ]
+            for object_id, ansible_id, content_type_id in registry_rows:
+                cursor.execute(
+                    'INSERT INTO dab_resource_registry_resource '
+                    '(object_id, service_id, ansible_id, content_type_id, is_partially_migrated) '
+                    'VALUES (%s, %s, %s, %s, false)',
+                    [object_id, service_uuid, ansible_id, content_type_id],
+                )
+            cursor.execute('UPDATE main_unifiedjob SET organization_id = %s WHERE id = %s', [registered_org_id, reconcile_jobs.ids['job_successful']])
+            cursor.execute('UPDATE main_unifiedjob SET organization_id = %s WHERE id = %s', [unregistered_org_id, reconcile_jobs.ids['job_failed']])
+            # sync_successful keeps organization_id NULL (no-org case).
+
+        window_ids = {reconcile_jobs.ids[name] for name in ('job_successful', 'job_failed', 'sync_successful', 'workflow_at_since', 'job_running')}
+        expected_ids = sorted(window_ids)
+
+        window = unified_jobs_dashboard(db=connection, since=reconcile_data.SINCE, until=reconcile_data.UNTIL).gather()
+        assert list(window['id']) == expected_ids
+        window_by_id = _ansible_id_by_job(window)
+        assert window_by_id[reconcile_jobs.ids['job_successful']] == registered_uuid
+        for name in ('job_failed', 'sync_successful', 'workflow_at_since', 'job_running'):
+            assert window_by_id[reconcile_jobs.ids[name]] is None
+
+        pages = []
+        after_id = None
+        while True:
+            page = unified_jobs_dashboard(
+                db=connection, since=reconcile_data.SINCE, until=reconcile_data.UNTIL, after_id=after_id, batch_size=2
+            ).gather()
+            if page.empty:
+                break
+            pages.append(page)
+            if len(page) < 2:
+                break
+            after_id = int(page['id'].max())
+        paginated = pd.concat(pages, ignore_index=True)
+        assert list(paginated['id']) == expected_ids
+        assert _ansible_id_by_job(paginated) == window_by_id
+
+    def test_missing_registry_table_yields_null_organization_ansible_id(self, reconcile_jobs):
+        """A renamed (absent) registry table must make the collector fall back to a NULL projection. Rolled back by the fixture."""
+        with connection.cursor() as cursor:
+            cursor.execute('ALTER TABLE dab_resource_registry_resource RENAME TO dab_resource_registry_resource_hidden')
+
+        result = unified_jobs_dashboard(db=connection, job_ids=[reconcile_jobs.ids['job_successful']]).gather()
+
+        assert len(result) == 1
+        assert pd.isna(result['organization_ansible_id'].iloc[0])
