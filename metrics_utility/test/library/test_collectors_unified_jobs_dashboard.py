@@ -1,6 +1,6 @@
 import datetime
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -19,7 +19,16 @@ def _ensure_content_type(cursor, app_label, model):
         [app_label, model],
     )
     cursor.execute('SELECT id FROM django_content_type WHERE app_label = %s AND model = %s', [app_label, model])
-    return cursor.fetchone()[0]
+    row = cursor.fetchone()
+    assert row is not None, f'Content type {app_label}.{model} was not found'
+    return row[0]
+
+
+def test_ensure_content_type_missing_raises():
+    cursor = Mock()
+    cursor.fetchone.return_value = None
+    with pytest.raises(AssertionError, match=r'Content type main\.organization was not found'):
+        _ensure_content_type(cursor, 'main', 'organization')
 
 
 def _ansible_id_by_job(frame):
