@@ -84,7 +84,6 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             django_content_type.model,
             main_unifiedjob.organization_id,
             main_organization.name AS organization_name,
-            {organization_uuid} AS organization_ansible_id,
             main_executionenvironment.image AS execution_environment_image,
             main_job.inventory_id,
             main_inventory.name AS inventory_name,
@@ -121,7 +120,8 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
              WHERE l.unifiedjob_id = main_unifiedjob.id) AS label_ids,
             (SELECT COUNT(*)
              FROM main_jobhostsummary
-             WHERE job_id = main_unifiedjob.id) AS num_hosts
+             WHERE job_id = main_unifiedjob.id) AS num_hosts,
+            {organization_uuid} AS organization_ansible_id
         FROM main_unifiedjob
         LEFT JOIN django_content_type ON main_unifiedjob.polymorphic_ctype_id = django_content_type.id
         LEFT JOIN main_job ON main_unifiedjob.id = main_job.unifiedjob_ptr_id
