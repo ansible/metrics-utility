@@ -212,6 +212,34 @@ class TestTokenAndCertificateHandling:
                 assert call_args[1]['token'] is None
                 assert call_args[1]['ca_cert_path'] is None
 
+    def test_metering_disabled_ignores_prometheus_overrides(self):
+        """Prometheus overrides must not affect the disabled-metering path."""
+        with (
+            patch('metrics_utility.automation_controller_billing.collectors.get_optional_collectors') as mock_get,
+            patch('metrics_utility.automation_controller_billing.collectors.total_workers_vcpu') as mock_tw_vcpu,
+            patch('metrics_utility.automation_controller_billing.collectors.os.path.exists') as mock_exists,
+        ):
+            mock_get.return_value = ['total_workers_vcpu']
+            mock_tw_vcpu.return_value = gathering_collector()
+
+            with temporary_env(
+                METERING_ENV
+                | {
+                    'METRICS_UTILITY_USAGE_BASED_METERING_ENABLED': 'false',
+                    'METRICS_UTILITY_PROMETHEUS_URL': 'http://not-allowed',
+                    'METRICS_UTILITY_PROMETHEUS_TOKEN': 'ignored',
+                    'METRICS_UTILITY_PROMETHEUS_CA_CERT_PATH': '/not-used/ca.crt',
+                }
+            ):
+                result = cli_total_workers_vcpu(None, None, DictOutput())
+
+            assert result is not None
+            mock_exists.assert_not_called()
+            call_args = mock_tw_vcpu.call_args[1]
+            assert call_args['prometheus_url'] == 'http://not-allowed'
+            assert call_args['token'] is None
+            assert call_args['ca_cert_path'] is None
+
     def test_token_file_read_error_propagates(self):
         """Test that file read errors are propagated."""
         with (

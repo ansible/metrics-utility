@@ -3,7 +3,11 @@ from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
-from metrics_utility.automation_controller_billing.collectors import _validate_prometheus_url, cli_total_workers_vcpu
+from metrics_utility.automation_controller_billing.collectors import (
+    PROMETHEUS_DEFAULT_URL,
+    _validate_prometheus_url,
+    cli_total_workers_vcpu,
+)
 from metrics_utility.exceptions import MetricsException, MissingRequiredEnvVar
 from metrics_utility.library.collectors.others.total_workers_vcpu import get_hour_boundaries
 from metrics_utility.library.collectors.util import DictOutput
@@ -57,6 +61,9 @@ class TestTotalWorkersVcpu:
                 assert result['cluster_name'] == 'test-cluster'
                 assert result['total_workers_vcpu'] == 1
                 assert result['timestamp'] == '2024-01-01T00:59:59.999Z'
+                assert mock_tw_vcpu.call_args[1]['prometheus_url'] == PROMETHEUS_DEFAULT_URL
+                assert mock_tw_vcpu.call_args[1]['token'] is None
+                assert mock_tw_vcpu.call_args[1]['ca_cert_path'] is None
 
     def test_raises_exception_when_total_workers_vcpu_is_none(self):
         """Test that the function raises MetricsException when total_workers_vcpu is None."""
@@ -116,7 +123,7 @@ class TestTotalWorkersVcpu:
                 assert result['cluster_name'] == 'test-cluster'
                 assert result['total_workers_vcpu'] == 16
 
-    @pytest.mark.parametrize('url', ['http://prometheus.example.com:9090', 'http://10.0.0.1:9090'])
+    @pytest.mark.parametrize('url', ['http://prometheus.example.com:9090', 'http://prometheus:9090', 'http://10.0.0.1:9090'])
     def test_rejects_remote_http_prometheus_url(self, url):
         with patch('metrics_utility.automation_controller_billing.collectors.get_optional_collectors') as mock_get:
             mock_get.return_value = ['total_workers_vcpu']

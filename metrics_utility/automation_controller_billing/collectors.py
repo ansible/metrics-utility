@@ -241,7 +241,7 @@ def prometheus_ca_cert_path():
 
 
 def _validate_prometheus_url(url):
-    """Require HTTPS except for loopback and single-label test hosts."""
+    """Require HTTPS except for loopback and the compose mock Prometheus host."""
     parsed_url = urlsplit(url.rstrip('/'))
     if not parsed_url.netloc:
         raise ValueError('Prometheus URL must include a valid hostname')
@@ -249,9 +249,9 @@ def _validate_prometheus_url(url):
     if parsed_url.scheme != 'https':
         hostname = parsed_url.hostname
         is_loopback = hostname in {'localhost', '127.0.0.1', '::1'}
-        is_internal_hostname = hostname is not None and '.' not in hostname
-        if parsed_url.scheme != 'http' or not (is_loopback or is_internal_hostname):
-            raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and internal test hosts')
+        is_mock_prometheus = hostname == 'mock-prometheus'
+        if parsed_url.scheme != 'http' or not (is_loopback or is_mock_prometheus):
+            raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and mock-prometheus')
 
 
 @register('total_workers_vcpu', '1.0', format='json', fnc_slicing=until_slicing)
@@ -304,8 +304,13 @@ def cli_total_workers_vcpu(since, until, output):
     ca_cert_path = None
     if metering_enabled:
         _validate_prometheus_url(prometheus_url)
-        token = prometheus_token()
+        # Keep the existing service-account failure order: report a missing token
+        # before checking the CA path, but do not touch the token file when an
+        # explicit local token override is configured.
+        if os.getenv('METRICS_UTILITY_PROMETHEUS_TOKEN') is None and not os.path.exists(K8S_TOKEN_PATH):
+            raise MetricsException(f'Service account token not found at {K8S_TOKEN_PATH}')
         ca_cert_path = prometheus_ca_cert_path()
+        token = prometheus_token()
 
     collector = total_workers_vcpu(
         cluster_name=cluster_name,
