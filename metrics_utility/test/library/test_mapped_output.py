@@ -4,11 +4,14 @@ import csv
 import importlib
 import re
 import sqlite3
+import tarfile
 
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
+from metrics_utility.base import CollectionCSV, Collector, register
 from metrics_utility.library.collectors.controller.host_variables import extract_host_variable
 from metrics_utility.library.collectors.util import CollectionOutput, DataframeOutput
 
@@ -61,6 +64,7 @@ def test_mapped_dataframe_excludes_private_source_values(database):
 def test_mapped_csv_excludes_private_source_values(database, tmp_path):
     files = CollectionOutput(str(tmp_path)).sql_mapped(database, QUERY, map_host, private_columns=('_host_variables',))
     assert len(files) == 1
+    assert Path(files[0]).parent.parent == tmp_path
     with open(files[0], encoding='utf-8', newline='') as stream:
         rows = list(csv.DictReader(stream))
     assert rows == [{'id': '1', 'ansible_host_variable': 'second'}, {'id': '2', 'ansible_host_variable': '0.0000001'}]
@@ -84,8 +88,7 @@ def test_mapped_csv_does_not_write_private_values_when_mapping_fails(database, t
 
     with pytest.raises(ValueError, match='invalid JSONB value'):
         CollectionOutput(str(tmp_path)).sql_mapped(database, QUERY, fail, private_columns=('_host_variables',))
-    for path in tmp_path.iterdir():
-        assert 'synthetic-private-marker' not in path.read_text(encoding='utf-8')
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('as_csv', [False, True])
@@ -246,3 +249,41 @@ def test_sql_server_host_metrics_paginate_without_leaking_variables(tmp_path, mo
         assert [row['ansible_machine_id'] for row in rows] == ['id-1', 'id-2']
     finally:
         connection.close()
+
+
+def test_forced_split_exports_survive_packaging_into_real_archives(database, tmp_path, monkeypatch):
+    """A forced splitter rotation must leave every split file packaged via CollectionCSV."""
+    from metrics_utility.library.collectors import util
+
+    class SmallSplitter(util.CsvFileSplitter):
+        def __init__(self, filespec):
+            super().__init__(filespec=filespec, max_file_size=20)
+
+    monkeypatch.setattr(util, 'CsvFileSplitter', SmallSplitter)
+
+    collector = Collector()
+    collector.gather_dir = tmp_path
+    collector.last_gathered_entries = {}
+
+    @register('forced_split', '1', format='csv')
+    def forced_split(output, **kwargs):
+        return output.sql_mapped(database, QUERY, map_host, private_columns=('_host_variables',))
+
+    collection = CollectionCSV(collector, forced_split)
+    collection.gather()
+
+    assert collection.gathering_successful
+    assert len(collection.sub_collections) > 1
+    assert len({part.target() for part in collection.sub_collections}) == len(collection.sub_collections)
+
+    for index, part in enumerate(collection.sub_collections):
+        archive = tmp_path / f'forced-split-{index}.tar.gz'
+        with tarfile.open(archive, 'w:gz') as tar:
+            part.add_to_tar(tar)
+        with tarfile.open(archive, 'r:gz') as tar:
+            members = tar.getmembers()
+            assert [member.name for member in members] == ['./forced_split.csv']
+            payload = tar.extractfile(members[0]).read().decode()
+        assert payload == Path(part.target()).read_text(encoding='utf-8')
+        assert next(csv.reader(payload.splitlines())) == ['id', 'ansible_host_variable']
+        assert 'synthetic-private-marker' not in payload
