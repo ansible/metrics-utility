@@ -254,6 +254,26 @@ def _validate_prometheus_url(url):
             raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and mock-prometheus')
 
 
+def _resolve_prometheus_url(log_info):
+    """Return the configured Prometheus URL or the in-cluster default."""
+    url = os.getenv('METRICS_UTILITY_PROMETHEUS_URL')
+    if url:
+        return url
+
+    log_info('environment variable METRICS_UTILITY_PROMETHEUS_URL is not set, default %s will be assigned', PROMETHEUS_DEFAULT_URL)
+    return PROMETHEUS_DEFAULT_URL
+
+
+def _resolve_prometheus_credentials():
+    """Return the token and CA path while preserving service-account failure order."""
+    if os.getenv('METRICS_UTILITY_PROMETHEUS_TOKEN') is None and not os.path.exists(K8S_TOKEN_PATH):
+        raise MetricsException(f'Service account token not found at {K8S_TOKEN_PATH}')
+
+    ca_cert_path = prometheus_ca_cert_path()
+    token = prometheus_token()
+    return token, ca_cert_path
+
+
 @register('total_workers_vcpu', '1.0', format='json', fnc_slicing=until_slicing)
 def cli_total_workers_vcpu(since, until, output):
     if 'total_workers_vcpu' not in get_optional_collectors():
@@ -274,14 +294,6 @@ def cli_total_workers_vcpu(since, until, output):
     def log_info(fmt, *data):
         logger.info(f'%s, {fmt}', log_prefix, *data)
 
-    def resolve_prometheus_url():
-        url = os.getenv('METRICS_UTILITY_PROMETHEUS_URL')
-        if url:
-            return url
-
-        log_info('environment variable METRICS_UTILITY_PROMETHEUS_URL is not set, default %s will be assigned', PROMETHEUS_DEFAULT_URL)
-        return PROMETHEUS_DEFAULT_URL
-
     def log_info_data(info):
         # This message must always appear in the log regardless of the log level.
         log_info('info: %s', json.dumps(info))
@@ -297,20 +309,14 @@ def cli_total_workers_vcpu(since, until, output):
         log_error('environment variable METRICS_UTILITY_CLUSTER_NAME is not set')
         raise MissingRequiredEnvVar('environment variable METRICS_UTILITY_CLUSTER_NAME is not set')
 
-    prometheus_url = resolve_prometheus_url()
+    prometheus_url = _resolve_prometheus_url(log_info)
 
     # only require credentials when intending to talk to prometheus
     token = None
     ca_cert_path = None
     if metering_enabled:
         _validate_prometheus_url(prometheus_url)
-        # Keep the existing service-account failure order: report a missing token
-        # before checking the CA path, but do not touch the token file when an
-        # explicit local token override is configured.
-        if os.getenv('METRICS_UTILITY_PROMETHEUS_TOKEN') is None and not os.path.exists(K8S_TOKEN_PATH):
-            raise MetricsException(f'Service account token not found at {K8S_TOKEN_PATH}')
-        ca_cert_path = prometheus_ca_cert_path()
-        token = prometheus_token()
+        token, ca_cert_path = _resolve_prometheus_credentials()
 
     collector = total_workers_vcpu(
         cluster_name=cluster_name,
