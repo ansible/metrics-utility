@@ -56,7 +56,12 @@ class TestTotalWorkersVcpu:
             mock_tw_vcpu.return_value = mock_collector
 
             # Test when not set (default behavior)
-            with temporary_env({'METRICS_UTILITY_CLUSTER_NAME': 'test-cluster'}):
+            with temporary_env(
+                {
+                    'METRICS_UTILITY_CLUSTER_NAME': 'test-cluster',
+                    'METRICS_UTILITY_PROMETHEUS_URL': None,
+                }
+            ):
                 result = cli_total_workers_vcpu(None, None, DictOutput())
                 assert result['cluster_name'] == 'test-cluster'
                 assert result['total_workers_vcpu'] == 1
