@@ -426,32 +426,6 @@ def collector(func):
     return constructor
 
 
-def ensure_functions(db):
-    """Create the custom PostgreSQL helper functions used by collectors if missing.
-
-    Installs ``metrics_utility_parse_yaml_field`` and
-    ``metrics_utility_is_valid_json`` into the active database connection.
-    Existing functions are left untouched so newer Controller implementations
-    can provide hardened versions of these helpers.
-
-    Args:
-        db: Django database connection.
-    """
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT
-                to_regprocedure('metrics_utility_parse_yaml_field(text,text)') IS NOT NULL,
-                to_regprocedure('metrics_utility_is_valid_json(text)') IS NOT NULL
-            """
-        )
-        existing = cursor.fetchone()
-        missing = {name for name, present in zip(_YAML_JSON_FUNCTIONS, existing, strict=True) if not present}
-
-        if missing:
-            cursor.execute(_yaml_json_functions(missing))
-
-
 def host_functions_available(db):
     """Check whether both PostgreSQL host helpers resolve on the current search path."""
     with db.cursor() as cursor:
@@ -590,57 +564,3 @@ def _mapped_query(db, query, mapper, private_columns, params=None):
                     yield [mapped[column] for column in public_columns]
 
         yield public_columns, mapped_rows()
-
-
-_YAML_JSON_FUNCTIONS = (
-    'metrics_utility_parse_yaml_field',
-    'metrics_utility_is_valid_json',
-)
-
-
-def _yaml_json_functions(missing):
-    """Return definitions for the missing custom PostgreSQL helper functions."""
-    definitions = []
-    if 'metrics_utility_parse_yaml_field' in missing:
-        definitions.append(
-            """
-        -- Define function for parsing field out of yaml encoded as text
-        CREATE FUNCTION metrics_utility_parse_yaml_field(
-            str text,
-            field text
-        )
-        RETURNS text AS
-        $$
-        DECLARE
-            line_re text;
-            field_re text;
-        BEGIN
-            field_re := ' *[:=] *(.+?) *$';
-            line_re := '(?n)^' || field || field_re;
-            RETURN trim(both '"' from substring(str from line_re) );
-        END;
-        $$
-        LANGUAGE plpgsql;
-            """
-        )
-
-    if 'metrics_utility_is_valid_json' in missing:
-        definitions.append(
-            """
-        -- Define function to check if field is a valid json
-        CREATE FUNCTION metrics_utility_is_valid_json(p_json text)
-            returns boolean
-        AS
-        $$
-        BEGIN
-            RETURN (p_json::json is not null);
-        EXCEPTION
-            WHEN others
-            THEN RETURN false;
-        END;
-        $$
-        LANGUAGE plpgsql;
-            """
-        )
-
-    return '\n'.join(definitions)
