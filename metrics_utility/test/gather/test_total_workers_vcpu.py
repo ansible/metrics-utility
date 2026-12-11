@@ -144,7 +144,15 @@ class TestTotalWorkersVcpu:
                 with pytest.raises(ValueError, match='must use HTTPS'):
                     cli_total_workers_vcpu(None, None, output)
 
-    @pytest.mark.parametrize('url', ['http://localhost:9090', 'http://mock-prometheus:9090', 'https://prometheus.example.com:9090'])
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'http://localhost:9090',
+            'http://mock-prometheus:9090',
+            'http://prometheus-server-service.prometheus:80',
+            'https://prometheus.example.com:9090',
+        ],
+    )
     def test_allows_local_http_and_https_prometheus_url(self, url):
         _validate_prometheus_url(url)
 

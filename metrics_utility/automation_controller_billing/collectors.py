@@ -207,6 +207,7 @@ def cli_main_jobevent(since, until, output):
 PROMETHEUS_DEFAULT_URL = 'https://prometheus-k8s.openshift-monitoring.svc.cluster.local:9091'
 K8S_TOKEN_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/token'
 K8S_CA_CERT_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt'
+PROMETHEUS_HTTP_HOSTS = {'mock-prometheus', 'prometheus-server-service.prometheus'}
 
 
 def prometheus_token():
@@ -249,9 +250,8 @@ def _validate_prometheus_url(url):
     if parsed_url.scheme != 'https':
         hostname = parsed_url.hostname
         is_loopback = hostname in {'localhost', '127.0.0.1', '::1'}
-        is_mock_prometheus = hostname == 'mock-prometheus'
-        if parsed_url.scheme != 'http' or not (is_loopback or is_mock_prometheus):
-            raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and mock-prometheus')
+        if parsed_url.scheme != 'http' or not (is_loopback or hostname in PROMETHEUS_HTTP_HOSTS):
+            raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and approved internal hosts')
 
 
 def _resolve_prometheus_url(log_info):
