@@ -207,7 +207,6 @@ def cli_main_jobevent(since, until, output):
 PROMETHEUS_DEFAULT_URL = 'https://prometheus-k8s.openshift-monitoring.svc.cluster.local:9091'
 K8S_TOKEN_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/token'
 K8S_CA_CERT_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt'
-PROMETHEUS_HTTP_HOSTS = {'mock-prometheus', 'prometheus-server-service.prometheus'}
 
 
 def prometheus_token():
@@ -242,16 +241,18 @@ def prometheus_ca_cert_path():
 
 
 def _validate_prometheus_url(url):
-    """Require HTTPS except for loopback and the compose mock Prometheus host."""
+    """Require a valid HTTP(S) Prometheus URL.
+
+    The default URL is HTTPS. HTTP is supported when the URL is explicitly
+    configured for a trusted internal endpoint, such as the SaaS Prometheus
+    service or the local compose mock.
+    """
     parsed_url = urlsplit(url.rstrip('/'))
     if not parsed_url.netloc:
         raise ValueError('Prometheus URL must include a valid hostname')
 
-    if parsed_url.scheme != 'https':
-        hostname = parsed_url.hostname
-        is_loopback = hostname in {'localhost', '127.0.0.1', '::1'}
-        if parsed_url.scheme != 'http' or not (is_loopback or hostname in PROMETHEUS_HTTP_HOSTS):
-            raise ValueError('Prometheus URL must use HTTPS; HTTP is restricted to loopback and approved internal hosts')
+    if parsed_url.scheme not in {'http', 'https'}:
+        raise ValueError('Prometheus URL must use HTTP or HTTPS')
 
 
 def _resolve_prometheus_url(log_info):
