@@ -147,7 +147,6 @@ ignore = [
     "S108",     # /tmp paths — test doubles use /tmp/fake-*
     "S110",     # try-except-pass — sometimes intentional (fallback logic)
     "S113",     # request timeout — TODO: add timeouts to requests calls
-    "S306",     # mktemp — used safely in controlled context
     "S608",     # SQL injection — using psycopg.sql safely, revisit
     "SIM102",   # nested if — complex conditions, more readable nested
     "SIM103",   # return not — if/return False/return True reads clearer

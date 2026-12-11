@@ -4,6 +4,7 @@ import csv
 import io
 import operator
 import os
+import shutil
 import sys
 import tempfile
 
@@ -124,6 +125,23 @@ class DictOutput:
         return data
 
 
+@contextmanager
+def _export_stage(full_path):
+    """Create a private per-export staging directory inside *full_path*.
+
+    Yields the filespec prefix for :class:`CsvFileSplitter`. On success the
+    directory is left in place so the consumer can package the files (the
+    staging tree is removed by the collector's final cleanup). On failure the
+    directory and any partial output are removed, preserving the exception.
+    """
+    stage_dir = tempfile.mkdtemp(prefix='export-', dir=full_path)
+    try:
+        yield os.path.join(stage_dir, 'export')
+    except BaseException:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+
+
 # passed from cli to collectors
 # outputs a list of CSV filenames for SQL, keeps dict intact
 # .as_* functions take a whole collector, pass self as output
@@ -188,25 +206,26 @@ class CollectionOutput(DictOutput):
         return self.files(collector.gather(output=self))
 
     def sql(self, db, query, params=None):
-        filespec = tempfile.mktemp(dir=self.full_path)  # NOT mkstemp - this is a prefix, can't have it get created
-        if getattr(db, 'vendor', None) == 'microsoft':
-            return _stream_table_files(db, query, filespec, params)
-        return _copy_table_files(db, query, filespec, params)
+        with _export_stage(self.full_path) as filespec:
+            if getattr(db, 'vendor', None) == 'microsoft':
+                return _stream_table_files(db, query, filespec, params)
+            return _copy_table_files(db, query, filespec, params)
 
     def sql_mapped(self, db, query, mapper, *, private_columns, params=None):
         """Stream mapped rows to CSV without writing private source columns."""
-        filespec = tempfile.mktemp(dir=self.full_path)  # This is a prefix used by CsvFileSplitter.
-        file = CsvFileSplitter(filespec=filespec)
-        is_sql_server = getattr(db, 'vendor', None) == 'microsoft'
-        try:
-            with _mapped_query(db, query, mapper, private_columns, params) as (columns, rows):
-                writer = _csv_file_writer(file, columns)
-                for row in rows:
-                    _write_csv_row(file, writer, _sql_server_csv_row(row) if is_sql_server else row)
-        except BaseException:
-            file.currentfile.close()
-            raise
-        return file.file_list(keep_empty=True)
+        with _export_stage(self.full_path) as filespec:
+            file = CsvFileSplitter(filespec=filespec)
+            is_sql_server = getattr(db, 'vendor', None) == 'microsoft'
+            try:
+                with _mapped_query(db, query, mapper, private_columns, params) as (columns, rows):
+                    writer = _csv_file_writer(file, columns)
+                    for row in rows:
+                        _write_csv_row(file, writer, _sql_server_csv_row(row) if is_sql_server else row)
+            except BaseException:
+                with suppress(OSError):
+                    file.currentfile.close()
+                raise
+            return file.file_list(keep_empty=True)
 
     def sql_keyset_mapped(self, db, build_page, next_marker, mapper, *, private_columns, page_size=10000):
         """Stream sanitized rows without pagination for CSV output."""
@@ -468,13 +487,18 @@ def host_functions_available(db):
 def _copy_table_files(db, query, filespec, params=None):
     file = CsvFileSplitter(filespec=filespec)
 
-    with db.cursor() as cursor:
-        copy_query = f'COPY ({query}) TO STDOUT WITH CSV HEADER'
+    try:
+        with db.cursor() as cursor:
+            copy_query = f'COPY ({query}) TO STDOUT WITH CSV HEADER'
 
-        with cursor.copy(copy_query, params) as copy:
-            while data := copy.read():
-                byte_data = bytes(data)
-                file.write(byte_data.decode())
+            with cursor.copy(copy_query, params) as copy:
+                while data := copy.read():
+                    byte_data = bytes(data)
+                    file.write(byte_data.decode())
+    except BaseException:
+        with suppress(OSError):
+            file.currentfile.close()
+        raise
 
     return file.file_list(keep_empty=True)
 
