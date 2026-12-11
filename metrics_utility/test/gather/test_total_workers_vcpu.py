@@ -133,7 +133,7 @@ class TestTotalWorkersVcpu:
         [
             'http://localhost:9090',
             'http://mock-prometheus:9090',
-            'http://prometheus-server-service.prometheus:80',
+            'http://internal-prometheus:9090',
             'http://prometheus.example.com:9090',
             'https://prometheus.example.com:9090',
         ],
