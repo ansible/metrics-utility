@@ -135,7 +135,7 @@ class TestGetIntervals:
 
         assert len(intervals_3day) == 13
         assert len(intervals_7day) == 9
-        assert len(intervals_30day) == 0
+        assert intervals_30day == [(start_date, end_date)]
 
         # Verify sliding window progression
         for i in range(len(intervals_7day) - 1):
@@ -154,8 +154,7 @@ class TestGetIntervals:
         assert intervals_single[0] == (start_date, end_date)
 
         # Range smaller than interval size
-        intervals_none = basic_report_instance.get_intervals(start_date, end_date, 7)
-        assert len(intervals_none) == 0
+        assert basic_report_instance.get_intervals(start_date, end_date, 7) == [(start_date, end_date)]
 
         # Year boundary crossing
         year_start = dt_actual.datetime(2024, 12, 30, 0, 0, 0)
