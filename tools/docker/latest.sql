@@ -8767,6 +8767,7 @@ CREATE INDEX main_team_member_role_id_a2f93dc9 ON public.main_team USING btree (
 --
 
 CREATE INDEX main_team_modified_by_id_9af533cd ON public.main_team USING btree (modified_by_id);
+
 --
 -- Name: main_team_organization_id_8b31bbc1; Type: INDEX; Schema: public; Owner: awx
 --
