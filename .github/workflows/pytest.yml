@@ -27,6 +27,9 @@ jobs:
         with:
           python-version-file: "pyproject.toml"
 
+      - name: "Install unixODBC runtime"
+        run: sudo apt-get update && sudo apt-get install -y libodbc2
+
       - name: "Set up postgresql"
         run: |
           sudo apt install postgresql postgresql-client
@@ -233,7 +236,7 @@ jobs:
           METRICS_SERVICE_MODE: test
           DJANGO_SETTINGS_MODULE: metrics_service.settings
         run: |
-          uv run python manage.py migrate --noinput
+          uv run --extra mssql python manage.py migrate --noinput
 
       - name: "Run metrics-service pytest"
         working-directory: metrics-service-checkout
@@ -251,4 +254,4 @@ jobs:
           METRICS_SERVICE_MODE: test
           MOCK_SEGMENT_URL: "http://localhost:8765"
         run: |
-          uv run pytest -s -v
+          uv run --extra mssql pytest -s -v
