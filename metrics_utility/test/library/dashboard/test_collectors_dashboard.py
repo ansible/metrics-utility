@@ -3,6 +3,8 @@ import decimal
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from metrics_utility.library.collectors.dashboard.collectors import _dashboard_job_host_summaries, _dashboard_job_labels, dashboard_jobs
 
 
@@ -80,6 +82,7 @@ class TestCollectorsDashboard:
             ('created',),
             ('modified',),
             ('organization_name',),
+            ('organization_ansible_id',),
         ]
         rows = [
             (
@@ -98,6 +101,7 @@ class TestCollectorsDashboard:
                 datetime(2024, 1, 10),
                 datetime(2024, 1, 10),
                 'Default',
+                'f75efc5b-9e3c-4565-865f-8e4400c9275f',
             ),
             (
                 2,
@@ -115,6 +119,7 @@ class TestCollectorsDashboard:
                 datetime(2024, 1, 15),
                 datetime(2024, 1, 15),
                 'Org 3',
+                None,
             ),
             (
                 3,
@@ -131,6 +136,7 @@ class TestCollectorsDashboard:
                 None,
                 datetime(2024, 1, 20),
                 datetime(2024, 1, 20),
+                None,
                 None,
             ),
         ]
@@ -149,6 +155,7 @@ class TestCollectorsDashboard:
                 'unified_job_template_id': 1,
                 'organization_id': 1,
                 'organization_name': 'Default',
+                'organization_ansible_id': 'f75efc5b-9e3c-4565-865f-8e4400c9275f',
                 'started': datetime(2024, 1, 10),
                 'finished': datetime(2024, 1, 10, 0, 5),
                 'status': 'successful',
@@ -169,6 +176,7 @@ class TestCollectorsDashboard:
                 'unified_job_template_id': 2,
                 'organization_id': 3,
                 'organization_name': 'Org 3',
+                'organization_ansible_id': None,
                 'started': datetime(2024, 1, 15),
                 'finished': datetime(2024, 1, 15, 0, 10),
                 'status': 'failed',
@@ -189,6 +197,7 @@ class TestCollectorsDashboard:
                 'unified_job_template_id': None,
                 'organization_id': None,
                 'organization_name': None,
+                'organization_ansible_id': None,
                 'started': datetime(2024, 1, 20),
                 'finished': datetime(2024, 1, 20, 0, 15),
                 'status': 'successful',
@@ -220,10 +229,11 @@ class TestCollectorsDashboard:
 
         assert result == {'count': 0, 'results': []}
 
+    @pytest.mark.parametrize('organization_ansible_id', ['f75efc5b-9e3c-4565-865f-8e4400c9275f', None])
     @patch('metrics_utility.library.collectors.dashboard.collectors.get_jobs_batch_query')
     @patch('metrics_utility.library.collectors.dashboard.collectors.get_job_labels_for_ids_query')
     @patch('metrics_utility.library.collectors.dashboard.collectors.get_job_host_summaries_for_ids_query')
-    def test_dashboard_jobs_batch_uses_id_scoped_queries(self, mock_summaries_query, mock_labels_query, mock_batch_query):
+    def test_dashboard_jobs_batch_uses_id_scoped_queries(self, mock_summaries_query, mock_labels_query, mock_batch_query, organization_ansible_id):
         mock_batch_query.return_value = ('SELECT 1', [])
         mock_labels_query.return_value = ('SELECT 1', [])
         mock_summaries_query.return_value = ('SELECT 1', [])
@@ -246,6 +256,7 @@ class TestCollectorsDashboard:
             ('created',),
             ('modified',),
             ('organization_name',),
+            ('organization_ansible_id',),
         ]
         mock_cursor.__iter__.return_value = iter(
             [
@@ -265,15 +276,17 @@ class TestCollectorsDashboard:
                     datetime(2024, 1, 10),
                     datetime(2024, 1, 10),
                     'Default',
+                    organization_ansible_id,
                 ),
             ]
         )
         self.mock_db.cursor.return_value = mock_cursor
 
         collector = dashboard_jobs(since=self.since, until=self.until, db=self.mock_db, after_id=0, batch_size=5000)
-        collector.gather()
+        result = collector.gather()
 
-        mock_batch_query.assert_called_once_with(self.since, self.until, 0, 5000, date_field='modified')
+        assert result['results'][0]['organization_ansible_id'] == organization_ansible_id
+        mock_batch_query.assert_called_once_with(self.since, self.until, 0, 5000, date_field='modified', db=self.mock_db)
         mock_labels_query.assert_called_once_with([1])
         mock_summaries_query.assert_called_once_with([1])
 
@@ -303,6 +316,7 @@ class TestCollectorsDashboard:
             ('created',),
             ('modified',),
             ('organization_name',),
+            ('organization_ansible_id',),
         ]
         # Provide one row so the early-return guard doesn't fire
         mock_cursor.__iter__.return_value = iter(
@@ -323,6 +337,7 @@ class TestCollectorsDashboard:
                     datetime(2024, 1, 10),
                     datetime(2024, 1, 10),
                     'Default',
+                    None,
                 ),
             ]
         )
@@ -333,7 +348,7 @@ class TestCollectorsDashboard:
 
         mock_labels.assert_called_once_with(self.since, self.until, self.mock_db, date_field='modified')
         mock_summaries.assert_called_once_with(self.since, self.until, self.mock_db, date_field='modified')
-        mock_jobs_query.assert_called_once_with(self.since, self.until, date_field='modified')
+        mock_jobs_query.assert_called_once_with(self.since, self.until, date_field='modified', db=self.mock_db)
 
     def test_dashboard_jobs_raises_on_only_after_id(self):
         """Passing after_id without batch_size must raise rather than silently run a full-window query."""

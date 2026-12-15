@@ -38,6 +38,7 @@ class AWXJobType(TypedDict):
     unified_job_template_id: int | None
     organization_id: int | None
     organization_name: str | None
+    organization_ansible_id: str | None
     started: datetime | None
     finished: datetime | None
     elapsed: decimal.Decimal
@@ -187,6 +188,7 @@ def dashboard_jobs(
                 unified_job_template_id: int | None,
                 organization_id: int | None,
                 organization_name: str | None,
+                organization_ansible_id: str | None,
                 started: datetime | None,
                 finished: datetime | None,
                 status: str,
@@ -216,9 +218,9 @@ def dashboard_jobs(
     batched = after_id is not None
 
     if batched:
-        query, params = get_jobs_batch_query(since, until, after_id, batch_size, date_field=date_field)
+        query, params = get_jobs_batch_query(since, until, after_id, batch_size, date_field=date_field, db=db)
     else:
-        query, params = get_jobs_query(since, until, date_field=date_field)
+        query, params = get_jobs_query(since, until, date_field=date_field, db=db)
 
     with db.cursor() as cursor:
         cursor.execute(query, params)
@@ -268,6 +270,7 @@ def dashboard_jobs(
                 'unified_job_template_id': data['unified_job_template_id'],
                 'organization_id': data['organization_id'],
                 'organization_name': data['organization_name'],
+                'organization_ansible_id': data['organization_ansible_id'],
                 'started': data['started'],
                 'finished': data['finished'],
                 'status': data['status'],

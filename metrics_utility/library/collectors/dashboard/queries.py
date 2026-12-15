@@ -3,6 +3,7 @@ import hashlib
 from collections.abc import Iterable
 from datetime import datetime
 
+from ..controller._organization_registry import organization_registry_sql
 from ..util import as_int_list, as_list
 
 
@@ -153,16 +154,22 @@ _JOBS_BASE_SQL = """SELECT
     ujp.name as project_name,
     uj.created,
     uj.modified,
-    o.name as organization_name
+    o.name as organization_name,
+    {organization_uuid} AS organization_ansible_id
     FROM main_unifiedjob uj
     JOIN main_job mj on mj.unifiedjob_ptr_id = uj.id
     LEFT JOIN main_unifiedjobtemplate ujt ON ujt.id = uj.unified_job_template_id
     LEFT JOIN auth_user u on u.id = uj.created_by_id
     LEFT JOIN main_unifiedjobtemplate ujp on ujp.id = mj.project_id
-    LEFT JOIN main_organization o on o.id = uj.organization_id"""
+    LEFT JOIN main_organization o on o.id = uj.organization_id{registry_joins}"""
 
 
-def get_jobs_query(since: datetime, until: datetime, date_field: str = 'modified') -> tuple[str, list]:
+def _jobs_base_sql(db):
+    organization_uuid, registry_joins = organization_registry_sql(db, organization_table='o')
+    return _JOBS_BASE_SQL.format(organization_uuid=organization_uuid, registry_joins=registry_joins)
+
+
+def get_jobs_query(since: datetime, until: datetime, date_field: str = 'modified', *, db=None) -> tuple[str, list]:
     """
     Generate SQL query to fetch jobs executed within the specified date range.
 
@@ -171,17 +178,20 @@ def get_jobs_query(since: datetime, until: datetime, date_field: str = 'modified
         until: End of date range (exclusive)
         date_field: Column used for the date range filter and sort — ``'modified'`` (default) or
             ``'finished'``. Use ``'finished'`` for dashboard/anonymized collection to exploit the
-            existing ``main_unifiedjob_finished_eccf6159`` index.
+             existing ``main_unifiedjob_finished_eccf6159`` index.
+        db: Connection used to check for the DAB registry; omit to inspect the full SQL.
 
     Returns:
         Tuple of (SQL query string with placeholders, [params])
     """
     where_clause, params = get_where_clause(since, until, date_field=date_field)
-    query = f'{_JOBS_BASE_SQL} {where_clause} order by uj.{date_field}'
+    query = f'{_jobs_base_sql(db)} {where_clause} order by uj.{date_field}'
     return query, params
 
 
-def get_jobs_batch_query(since: datetime, until: datetime, after_id: int, batch_size: int, date_field: str = 'modified') -> tuple[str, list]:
+def get_jobs_batch_query(
+    since: datetime, until: datetime, after_id: int, batch_size: int, date_field: str = 'modified', *, db=None
+) -> tuple[str, list]:
     """
     Cursor-paginated variant of ``get_jobs_query``.
 
@@ -194,13 +204,14 @@ def get_jobs_batch_query(since: datetime, until: datetime, after_id: int, batch_
         after_id: Exclusive lower bound on job ID (use 0 or min_id - 1 for first page)
         batch_size: Maximum number of rows to return
         date_field: Column used for the date range filter — ``'modified'`` (default) or ``'finished'``.
+        db: Connection used to check for the DAB registry; omit to inspect the full SQL.
 
     Returns:
         Tuple of (SQL query string with placeholders, [params])
     """
     where_clause, params = get_where_clause(since, until, date_field=date_field)
     params += [after_id, batch_size]
-    query = f"""{_JOBS_BASE_SQL}
+    query = f"""{_jobs_base_sql(db)}
     {where_clause} AND uj.id > %s
     ORDER BY uj.id
     LIMIT %s"""
