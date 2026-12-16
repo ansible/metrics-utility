@@ -240,37 +240,6 @@ class ReportCCSP(Base):
 
         return current_row
 
-    def _build_sku_description(self, current_row, ws):
-        # Insert the header
-        row_counter = 0
-        for header_row in self.config['sku_description']:
-            header_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX, bold=True)
-            header_border = Border(
-                left=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                right=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                top=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                bottom=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-            )
-            value_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX)
-            for col_counter, col_value in enumerate(header_row, start=1):
-                cell = ws.cell(row=current_row + row_counter, column=col_counter)
-                cell.value = col_value
-
-                if row_counter == 0:
-                    # header
-                    cell.font = header_font
-                    cell.border = header_border
-                else:
-                    # row
-                    cell.font = value_font
-
-            row_counter += 1
-        current_row = current_row + row_counter
-        # make extra 1 row space
-        current_row += 1
-
-        return current_row
-
     def _build_data_section(self, current_row, ws, dataframe):
         header_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX, bold=True)
         value_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX)
