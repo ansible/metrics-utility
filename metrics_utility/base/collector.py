@@ -335,7 +335,7 @@ class Collector:
         # Locked key means that gathering wasn't successful at least once.
         # Full sync timestamp can't be updated (if present)
         for unsuccessful_key in last_gathered_updates['locked']:
-            last_gathered_updates.pop(f'{unsuccessful_key}_full', None)
+            last_gathered_updates['keys'].pop(f'{unsuccessful_key}_full', None)
 
         self.last_gathered_entries.update(last_gathered_updates['keys'])
 

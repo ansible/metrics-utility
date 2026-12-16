@@ -150,7 +150,13 @@ class Collector(base.Collector):
             # We need to load fresh settings again as we're obtaning the lock, since
             # Analytics job could have changed this on the background and we'd be resetting
             # the Analytics values here.
-            self._load_last_gathered_entries()
+            try:
+                fresh_entries = get_last_entries_from_db(strict=True)
+            except Exception as e:
+                # Never persist over data we could not read (DB error or malformed row).
+                logger.error(f'Not saving AUTOMATION_ANALYTICS_LAST_ENTRIES: failed to read fresh entries: {e}')
+                return
+            self.last_gathered_entries = fresh_entries
             self._update_last_gathered_entries()
 
     def _save_last_gathered_entries(self, last_gathered_entries):
