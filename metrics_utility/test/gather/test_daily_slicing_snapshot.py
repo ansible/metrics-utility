@@ -1,9 +1,4 @@
-"""Regression tests for gather-scoped last-entries snapshot use in ``daily_slicing``.
-
-Dispatches through the real collector machinery (``Collector._gather_initialize``
--> ``Collection.slices()`` -> registered ``daily_slicing``) and verifies one gather
-run performs a single bookkeeping lookup shared by all daily-sliced collectors.
-"""
+"""Regression tests for the gather-scoped last-entries snapshot in ``daily_slicing``."""
 
 import pathlib
 
@@ -20,15 +15,15 @@ HORIZON = UNTIL - timedelta(days=28)
 
 DAILY_SLICED_FUNCTIONS = ['cli_unified_jobs', 'cli_main_hostmetric', 'cli_job_host_summary']
 
-RECENT_ENTRY = UNTIL - timedelta(days=2, hours=3)  # 2024-03-13 07:00 UTC
-STALE_ENTRY = HORIZON - timedelta(days=10)  # older than the 28-day horizon
+RECENT_ENTRY = UNTIL - timedelta(days=2, hours=3)
+STALE_ENTRY = HORIZON - timedelta(days=10)
 
 
 def _initialize(tmp_dir, since, until, mock_db, subset=DAILY_SLICED_FUNCTIONS):
-    """Run real gather initialization with the bookkeeping lookup mocked out.
+    """Run gather initialization with the bookkeeping lookup mocked out.
 
-    Patches both import sites of ``get_last_entries_from_db`` with the same mock so
-    every call (gather-time load and any slicer-time fallback) is counted.
+    Both import sites of ``get_last_entries_from_db`` are patched so every call
+    (gather-time load and slicer-time fallback) is counted.
     """
     pathlib.Path(tmp_dir).mkdir(parents=True, exist_ok=True)
     with (
@@ -61,15 +56,14 @@ def test_single_bookkeeping_lookup_per_gather_and_per_key_bounds(tmp_path):
     mock_db = MagicMock(return_value=entries)
     collector = _initialize(tmp_path / 'gather1', since=None, until=UNTIL, mock_db=mock_db)
 
-    # One gather-time load; the daily-sliced collectors must not re-read the store.
     assert mock_db.call_count == 1
 
     slices = _slices_by_key(collector)
     assert set(slices) == {'unified_jobs', 'main_hostmetric', 'job_host_summary'}
 
-    assert slices['unified_jobs'][0] == (RECENT_ENTRY, datetime(2024, 3, 14, tzinfo=UTC))  # recent entry as-is
-    assert slices['main_hostmetric'][0][0] == HORIZON  # stale entry clipped to horizon
-    assert slices['job_host_summary'][0][0] == HORIZON  # missing key falls back to horizon
+    assert slices['unified_jobs'][0] == (RECENT_ENTRY, datetime(2024, 3, 14, tzinfo=UTC))
+    assert slices['main_hostmetric'][0][0] == HORIZON
+    assert slices['job_host_summary'][0][0] == HORIZON
 
     for key_slices in slices.values():
         _assert_day_aligned_bounds(key_slices, UNTIL)
@@ -92,7 +86,7 @@ def test_explicit_since_unchanged(tmp_path):
     mock_db = MagicMock(return_value=entries)
     collector = _initialize(tmp_path / 'gather3', since=since, until=UNTIL, mock_db=mock_db)
 
-    assert mock_db.call_count == 1  # gather-time load; explicit since ignores last entries
+    assert mock_db.call_count == 1  # explicit since ignores last entries
     for key_slices in _slices_by_key(collector).values():
         assert key_slices[0][0] == since
         _assert_day_aligned_bounds(key_slices, UNTIL)

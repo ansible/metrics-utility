@@ -67,11 +67,10 @@ def daily_slicing(key, last_gather, **kwargs):
     Args:
         key: Collector key name used to look up the last-gathered entry.
         last_gather: Fallback datetime used when no entry exists for *key*.
-        **kwargs: Accepts optional ``since`` and ``until`` datetimes, and an
-            optional gather-scoped ``last_entries`` snapshot dict (supplied by
-            the collector when opted in via ``uses_last_entries``). When
-            ``last_entries`` is absent, the bookkeeping store is read directly
-            (public direct-invocation behavior is unchanged).
+        **kwargs: Optional ``since`` and ``until`` datetimes. Slicers opted in
+            via ``uses_last_entries`` receive a gather-scoped ``last_entries``
+            snapshot from ``Collection.slices()``; when absent, the bookkeeping
+            store is read directly.
 
     Yields:
         Tuple of ``(since, until)`` timezone-aware datetimes.
@@ -104,8 +103,7 @@ def daily_slicing(key, last_gather, **kwargs):
         start = end
 
 
-# Opt in to the gather-scoped last-entries snapshot supplied by Collection.slices(),
-# so one gather run performs a single bookkeeping lookup shared by all sliced collectors.
+# Opt in to the gather-scoped snapshot supplied by Collection.slices().
 daily_slicing.uses_last_entries = True
 
 

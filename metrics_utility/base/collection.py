@@ -81,9 +81,7 @@ class Collection:
         # LAST_GATHER (truncated appropriately to match the 28-day limit).
         if self.fnc_slicing:
             slicing_kwargs = {'since': since, 'until': until}
-            # Slicers that opt in via ``uses_last_entries = True`` receive the gather-scoped
-            # last-entries snapshot instead of re-reading the bookkeeping store.
-            # Arbitrary slicer plugins keep the original call signature.
+            # Opt-in slicers receive the gather-scoped snapshot; others keep the original call signature.
             if getattr(self.fnc_slicing, 'uses_last_entries', False):
                 slicing_kwargs['last_entries'] = self.collector.last_gathered_entries
             slices = self.fnc_slicing(self.key, last_gather, **slicing_kwargs)
