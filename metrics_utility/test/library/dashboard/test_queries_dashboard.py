@@ -1,4 +1,7 @@
 from datetime import datetime
+from unittest.mock import MagicMock
+
+import pytest
 
 from metrics_utility.library.collectors.dashboard.queries import (
     get_job_host_summaries_for_ids_query,
@@ -90,6 +93,24 @@ class TestQueriesDashboard:
         assert 'AND uj.finished >= %s' in result
         assert 'AND uj.finished < %s' in result
         assert 'order by uj.finished' in result
+
+    @pytest.mark.parametrize(('builder', 'args'), [(get_jobs_query, ()), (get_jobs_batch_query, (0, 10))], ids=['unbatched', 'batched'])
+    @pytest.mark.parametrize('registry_present', [True, False], ids=['dab', 'pre-dab'])
+    def test_organization_ansible_id_projection(self, builder, args, registry_present):
+        db = MagicMock(vendor='postgresql')
+        db.cursor.return_value.__enter__.return_value.fetchone.return_value = ('dab_resource_registry_resource' if registry_present else None,)
+
+        query, _ = builder(self.since, self.until, *args, db=db)
+        if registry_present:
+            assert 'org_resource.ansible_id::text AS organization_ansible_id' in query
+            assert 'LEFT JOIN django_content_type AS org_ct' in query
+            assert "org_ct.app_label = 'main' AND org_ct.model = 'organization'" in query
+            assert 'LEFT JOIN dab_resource_registry_resource AS org_resource' in query
+            assert 'org_resource.content_type_id = org_ct.id AND org_resource.object_id = o.id::text' in query
+        else:
+            assert 'NULL::text AS organization_ansible_id' in query
+            assert 'dab_resource_registry_resource' not in query
+            assert 'django_content_type' not in query
 
     def test_get_min_max_job_id_query(self):
         result, params = get_min_max_job_id_query(self.since, self.until)

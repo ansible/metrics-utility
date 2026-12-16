@@ -13,7 +13,7 @@ from metrics_utility.library.collectors.others.total_workers_vcpu import (
 )
 
 
-MOCK_PROMETHEUS_URL = os.getenv('MOCK_PROMETHEUS_URL', 'http://localhost:9090')
+MOCK_PROMETHEUS_URL = os.getenv('METRICS_UTILITY_PROMETHEUS_URL', 'http://localhost:9090')
 
 
 def reset_mock():
@@ -49,6 +49,13 @@ class TestPrometheusClientIntegration:
         assert len(captured) == 1
         assert captured[0]['path'] == '/api/v1/query'
         assert captured[0]['params']['query'] == 'sum(machine_cpu_cores)'
+
+    def test_instant_query_with_empty_ca_cert_path(self):
+        client = PrometheusClient(url=MOCK_PROMETHEUS_URL, ca_cert_path='')
+        result = client.query('sum(machine_cpu_cores)')
+
+        assert len(result) == 1
+        assert float(result[0]['value'][1]) == pytest.approx(16.0)
 
     def test_instant_query_with_time_param(self):
         client = PrometheusClient(url=MOCK_PROMETHEUS_URL)

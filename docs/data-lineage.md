@@ -214,6 +214,7 @@ This section adds the source-column view rather than duplicating that lifecycle.
 flowchart LR
     UJ[main_unifiedjob] --> C[controller.unified_jobs_dashboard]
     Org[main_organization] --> C
+    Registry[DAB resource registry] --> C
     Project[main_project + unified job template] --> C
     User[auth_user] --> C
     Labels[main_unifiedjob_labels] --> C
@@ -225,17 +226,18 @@ flowchart LR
     HH --> JHS[JobHostSummary linked by job_id]
     JD --> Dash[dashboard_reports API]
     JHS --> Dash
-    BF[dashboard.dashboard_jobs cursor backfill] --> JD
-    BF --> JHS
+    C --> BF[dashboard job backfill]
+    BF --> JD
 ```
 
-The hourly job hook uses the following projection from
+Dashboard backfill and hourly sync both read job records from
 [`unified_jobs_dashboard`](../metrics_utility/library/collectors/controller/unified_jobs_dashboard.py):
 
 | Dashboard input | Source |
 | --- | --- |
 | `id`, `name`, `unified_job_template_id`, `organization_id`, `started`, `finished`, `status`, `elapsed`, `created`, `modified` | Same-named `main_unifiedjob` fields. |
 | `organization_name` | `main_organization.name`, joined on job `organization_id`. |
+| `organization_ansible_id` | `dab_resource_registry_resource.ansible_id` for the job's `main.organization`, as text. Null when the job has no organization, the organization is unregistered, or the registry table is absent. |
 | `project_id`, `project_name` | `main_job.project_id` → `main_project.unifiedjobtemplate_ptr_id` → `main_unifiedjobtemplate.name`. |
 | `launched_by_id`, `launched_by_username` | Job `created_by_id` → `auth_user.id/username`, **only** for manual/relaunch jobs; otherwise null. |
 | `label_ids` | Comma-separated `main_unifiedjob_labels.label_id` for this job; becomes local label links. |
@@ -247,12 +249,10 @@ The hourly host-summary hook needs just `id`, `job_remote_id`,
 Summary rows link to an existing `JobData.job_id`, not to a local user or host
 primary key. Job sync must finish before matching summary sync.
 
-First-start/manual collection uses
-[`dashboard/collectors.py`](../metrics_utility/library/collectors/dashboard/collectors.py)
-and [`dashboard/queries.py`](../metrics_utility/library/collectors/dashboard/queries.py)
-instead: `dashboard_jobs` returns cursor batches with labels and nested host
-summaries. It is not an analytics-registry feed. The two paths converge on the
-service's dashboard write methods, not on anonymized rollups or analytics JSON.
+The legacy [`dashboard_jobs`](../metrics_utility/library/collectors/dashboard/collectors.py)
+collector returns job dictionaries with labels, nested host summaries, and the
+same nullable `organization_ansible_id`. Metrics Service does not use this
+collector for dashboard backfill or hourly sync.
 
 `launched_by_username` is also used to resolve the requesting user's AWX launcher
 ID for leaderboard views: the service user primary key belongs to a different

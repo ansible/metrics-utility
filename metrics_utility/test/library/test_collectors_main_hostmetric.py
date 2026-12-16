@@ -13,7 +13,8 @@ UNTIL = datetime(2025, 6, 14, 0, 0, 0, tzinfo=UTC)
 
 def _mock_db():
     mock_db = MagicMock()
-    mock_db.cursor.return_value.__enter__.return_value.fetchone.return_value = (False, False)
+    # These tests exercise the original PostgreSQL query with both helpers present.
+    mock_db.cursor.return_value.__enter__.return_value.fetchone.return_value = (True, True)
     return mock_db
 
 

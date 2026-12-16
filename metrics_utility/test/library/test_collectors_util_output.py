@@ -1,6 +1,9 @@
 """Test suite for collector output classes."""
 
-from unittest.mock import MagicMock, patch
+import stat
+
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -205,7 +208,7 @@ class TestCollectionOutput:
         assert isinstance(result, list)
 
     def test_sql_uses_full_path(self, tmp_path):
-        """Test that sql method uses self.full_path for file location."""
+        """Test that sql method stages files under a private subdir of self.full_path."""
         mock_db = MagicMock()
         mock_cursor = MagicMock()
         mock_copy = MagicMock()
@@ -220,11 +223,64 @@ class TestCollectionOutput:
         test_path = str(tmp_path)
         output = CollectionOutput(test_path)
 
-        # Mock tempfile.mktemp to verify it's called with correct dir
-        with patch('tempfile.mktemp') as mock_mktemp:
-            mock_mktemp.return_value = f'{test_path}/test_file'
+        files = output.sql(mock_db, 'SELECT * FROM test')
+        assert files
+        stage_dir = Path(files[0]).parent
+        assert stage_dir.parent == tmp_path
+        assert stage_dir.name.startswith('export-')
+        assert stat.S_IMODE(stage_dir.stat().st_mode) == 0o700
+        for file in files:
+            assert Path(file).parent == stage_dir
+
+    def test_sql_uses_full_path_for_repeated_exports(self, tmp_path):
+        """Test that repeated exports to the same root stay distinct and readable."""
+        payloads = [b'col1,col2\nfirst,1\n', b'col1,col2\nsecond,2\n']
+        outputs = []
+        for payload in payloads:
+            mock_db = MagicMock()
+            mock_cursor = MagicMock()
+            mock_copy = MagicMock()
+
+            mock_db.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
+            mock_db.cursor.return_value.__exit__ = MagicMock(return_value=False)
+            mock_cursor.copy.return_value.__enter__ = MagicMock(return_value=mock_copy)
+            mock_cursor.copy.return_value.__exit__ = MagicMock(return_value=False)
+
+            mock_copy.read.side_effect = [payload, None]
+
+            output = CollectionOutput(str(tmp_path))
+            files = output.sql(mock_db, 'SELECT * FROM test')
+            assert files
+            outputs.append(files)
+
+        first_files, second_files = [set(files) for files in outputs]
+        assert first_files.isdisjoint(second_files)
+
+        for payload, files in zip(payloads, outputs, strict=True):
+            stage_dir = Path(files[0]).parent
+            assert stage_dir.parent == tmp_path
+            assert stat.S_IMODE(stage_dir.stat().st_mode) == 0o700
+            for file in files:
+                assert Path(file).parent == stage_dir
+                assert Path(file).read_text(encoding='utf-8') == payload.decode()
+
+    def test_sql_copy_failure_removes_partial_output(self, tmp_path):
+        """Test that a COPY failure raises and leaves no staged files behind."""
+        mock_db = MagicMock()
+        mock_cursor = MagicMock()
+        mock_copy = MagicMock()
+
+        mock_db.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
+        mock_db.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        mock_cursor.copy.return_value.__enter__ = MagicMock(return_value=mock_copy)
+        mock_cursor.copy.return_value.__exit__ = MagicMock(return_value=False)
+
+        mock_copy.read.side_effect = [b'col\nrow\n', RuntimeError('copy failed')]
+
+        output = CollectionOutput(str(tmp_path))
+        with pytest.raises(RuntimeError, match='copy failed'):
             output.sql(mock_db, 'SELECT * FROM test')
-            mock_mktemp.assert_called_once_with(dir=test_path)
+        assert list(tmp_path.iterdir()) == []
 
     def test_as_dict_calls_collector(self):
         """Test that as_dict calls collector.gather with output=self."""

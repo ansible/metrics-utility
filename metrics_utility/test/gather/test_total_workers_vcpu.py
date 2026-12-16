@@ -3,7 +3,11 @@ from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
-from metrics_utility.automation_controller_billing.collectors import cli_total_workers_vcpu
+from metrics_utility.automation_controller_billing.collectors import (
+    PROMETHEUS_DEFAULT_URL,
+    _validate_prometheus_url,
+    cli_total_workers_vcpu,
+)
 from metrics_utility.exceptions import MetricsException, MissingRequiredEnvVar
 from metrics_utility.library.collectors.others.total_workers_vcpu import get_hour_boundaries
 from metrics_utility.library.collectors.util import DictOutput
@@ -52,11 +56,19 @@ class TestTotalWorkersVcpu:
             mock_tw_vcpu.return_value = mock_collector
 
             # Test when not set (default behavior)
-            with temporary_env({'METRICS_UTILITY_CLUSTER_NAME': 'test-cluster'}):
+            with temporary_env(
+                {
+                    'METRICS_UTILITY_CLUSTER_NAME': 'test-cluster',
+                    'METRICS_UTILITY_PROMETHEUS_URL': None,
+                }
+            ):
                 result = cli_total_workers_vcpu(None, None, DictOutput())
                 assert result['cluster_name'] == 'test-cluster'
                 assert result['total_workers_vcpu'] == 1
                 assert result['timestamp'] == '2024-01-01T00:59:59.999Z'
+                assert mock_tw_vcpu.call_args[1]['prometheus_url'] == PROMETHEUS_DEFAULT_URL
+                assert mock_tw_vcpu.call_args[1]['token'] is None
+                assert mock_tw_vcpu.call_args[1]['ca_cert_path'] is None
 
     def test_raises_exception_when_total_workers_vcpu_is_none(self):
         """Test that the function raises MetricsException when total_workers_vcpu is None."""
@@ -115,6 +127,24 @@ class TestTotalWorkersVcpu:
                 result = cli_total_workers_vcpu(None, None, DictOutput())
                 assert result['cluster_name'] == 'test-cluster'
                 assert result['total_workers_vcpu'] == 16
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'http://localhost:9090',
+            'http://mock-prometheus:9090',
+            'http://internal-prometheus:9090',
+            'http://prometheus.example.com:9090',
+            'https://prometheus.example.com:9090',
+        ],
+    )
+    def test_allows_explicit_http_and_https_prometheus_url(self, url):
+        _validate_prometheus_url(url)
+
+    @pytest.mark.parametrize('url', ['ftp://prometheus.example.com:9090', 'prometheus.example.com:9090'])
+    def test_rejects_non_http_prometheus_url(self, url):
+        with pytest.raises(ValueError, match=r'valid hostname|HTTP or HTTPS'):
+            _validate_prometheus_url(url)
 
 
 class TestGetHourBoundaries:

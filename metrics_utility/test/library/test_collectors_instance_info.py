@@ -21,6 +21,27 @@ def test_instance_info_basic():
     assert instance.kwargs['db'] == mock_db
 
 
+def test_sql_server_instance_info_quotes_key_and_uses_positional_parameters():
+    database = MagicMock()
+    database.vendor = 'microsoft'
+    cursor = database.cursor.return_value.__enter__.return_value
+
+    def execute(query, params=None):
+        if 'conf_setting' in query:
+            if 'WHERE [key]' not in query:
+                raise ValueError('reserved SQL Server key column must be quoted')
+        elif '%(ctrl_impact)s' in query or params != [5] or ';WITH exec_consumed' not in query:
+            raise ValueError('SQL Server requires a positional parameter')
+
+    cursor.execute.side_effect = execute
+    cursor.fetchone.return_value = ('5',)
+    cursor.fetchall.return_value = [('node-1', 'host', '4.5', 100, 4, 8192, True, True, 'control', 15)]
+
+    result = instance_info(db=database).gather()
+    assert result['node-1']['consumed_capacity'] == 15
+    assert result['node-1']['remaining_capacity'] == 85
+
+
 def test_instance_info_output():
     """Test instance_info returns expected dict structure."""
     mock_db = MagicMock()

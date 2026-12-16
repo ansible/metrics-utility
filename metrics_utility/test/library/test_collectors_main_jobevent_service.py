@@ -1,5 +1,6 @@
 import datetime
 
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -11,6 +12,79 @@ from metrics_utility.library.collectors.controller.main_jobevent_service import 
     _select_jobs_by_partition_density,
     main_jobevent_service,
 )
+
+
+def test_sql_server_event_query_uses_positional_utc_parameters_and_sql_server_json():
+    class Cursor:
+        def execute(self, query, params):
+            assert '%(since)s' not in query
+            assert params == [
+                datetime.datetime(2026, 10, 9, 12, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 10, 9, 13, tzinfo=datetime.UTC),
+            ]
+
+        def fetchall(self):
+            return [(101, datetime.datetime(2026, 10, 9, 12, 5, tzinfo=datetime.UTC))]
+
+    class Database:
+        vendor = 'microsoft'
+
+        @contextmanager
+        def cursor(self):
+            yield Cursor()
+
+    class Output:
+        def sql(self, db, query, params=None):
+            assert 'SELECT TOP (10)' in query
+            assert 'OPENJSON' in query
+            assert 'OPENJSON(ed.res)' in query
+            assert 'STRING_ESCAPE' in query
+            assert '::jsonb' not in query
+            assert '::timestamptz' not in query
+            assert 'LIMIT' not in query
+            return pd.DataFrame()
+
+    eastern = datetime.timezone(datetime.timedelta(hours=-5))
+    result = main_jobevent_service(
+        db=Database(),
+        since=datetime.datetime(2026, 10, 9, 7, tzinfo=eastern),
+        until=datetime.datetime(2026, 10, 9, 8, tzinfo=eastern),
+        row_limit=10,
+        output=Output(),
+    ).gather()
+    assert result.empty
+
+
+def test_sql_server_event_query_handles_empty_job_window_without_limit():
+    class Cursor:
+        def execute(self, query, params):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class Database:
+        vendor = 'microsoft'
+
+        @contextmanager
+        def cursor(self):
+            yield Cursor()
+
+    class Output:
+        def sql(self, db, query, params=None):
+            assert query.count('1=0') == 2
+            assert 'FALSE' not in query
+            assert query.lstrip().startswith('SELECT \n')
+            return pd.DataFrame()
+
+    result = main_jobevent_service(
+        db=Database(),
+        since=datetime.datetime(2026, 10, 9, 12, tzinfo=datetime.UTC),
+        until=datetime.datetime(2026, 10, 9, 13, tzinfo=datetime.UTC),
+        row_limit=0,
+        output=Output(),
+    ).gather()
+    assert result.empty
 
 
 def test_main_jobevent_service_basic():

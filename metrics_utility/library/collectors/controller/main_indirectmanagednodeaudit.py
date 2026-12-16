@@ -47,7 +47,7 @@ def main_indirectmanagednodeaudit(*, db=None, since=None, until=None, output=Dat
         LEFT JOIN main_organization ON main_organization.id = main_unifiedjob.organization_id
         LEFT JOIN main_unifiedjobtemplate AS main_unifiedjobtemplate_project ON main_unifiedjobtemplate_project.id = main_job.project_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
+            {date_where('main_unifiedjob.finished', since, until, vendor=getattr(db, 'vendor', None))}
         ORDER BY main_indirectmanagednodeaudit.created ASC
     """
 

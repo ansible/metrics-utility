@@ -120,6 +120,13 @@ def _get_controller_version(db):
         ORDER BY last_seen DESC
         LIMIT 1
     """
+    if getattr(db, 'vendor', None) == 'microsoft':
+        query = """
+            SELECT TOP (1) version
+            FROM main_instance
+            WHERE enabled = 1 AND version IS NOT NULL AND version != ''
+            ORDER BY last_seen DESC
+        """
     with db.cursor() as cursor:
         cursor.execute(query)
         row = cursor.fetchone()
@@ -140,8 +147,9 @@ def _get_settings(db, keys):
 
     placeholders = ', '.join(['%s'] * len(keys))
     settings = {}
+    key_column = '[key]' if getattr(db, 'vendor', None) == 'microsoft' else 'key'
     with db.cursor() as cursor:
-        cursor.execute(f'SELECT key, value FROM conf_setting WHERE key IN ({placeholders})', keys)
+        cursor.execute(f'SELECT {key_column}, value FROM conf_setting WHERE {key_column} IN ({placeholders})', keys)
         for key, value in cursor.fetchall():
             if value:
                 settings[key] = _decode(value)

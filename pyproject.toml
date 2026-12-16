@@ -7,17 +7,17 @@ name = "metrics-utility"
 dynamic = ["version"] # from setup.cfg
 description = "A metrics utility for Ansible"
 dependencies = [
-    "boto3~=1.35",
+    "boto3~=1.44",
     "cryptography>=50.0.2",
-    "botocore~=1.35",
+    "botocore~=1.44",
     "distro~=1.9",
     "django~=5.2",
-    "odfpy~=1.4.1",
+    "odfpy~=1.4",
     "openpyxl~=3.1",
     "pandas~=3.0",
     "psycopg~=3.3",
     "requests~=2.32",
-    "setuptools>=80.9.0"
+    "setuptools>=80.9.0",
 ]
 requires-python = ">=3.12"
 readme = "README.md"
@@ -59,6 +59,13 @@ dev = [
     "pytest>=8.3.4",
     "ruff>=0.16.0",
     "jsonschema>=4.26.0",
+]
+# Test-only dependency for running the live SQL Server validation tests
+# (metrics_utility/test/library/test_mssql_live.py) against a real engine; the
+# ODBC Driver 18 system package is installed separately by the SQL Server CI job.
+# Consumers of the library pin their own backend (metrics-service pins mssql-django).
+mssql = [
+    "pyodbc~=5.4",
 ]
 
 # Do not uncomment the line below. We need to be able to override the version via a file, and this
@@ -140,7 +147,6 @@ ignore = [
     "S108",     # /tmp paths — test doubles use /tmp/fake-*
     "S110",     # try-except-pass — sometimes intentional (fallback logic)
     "S113",     # request timeout — TODO: add timeouts to requests calls
-    "S306",     # mktemp — used safely in controlled context
     "S608",     # SQL injection — using psycopg.sql safely, revisit
     "SIM102",   # nested if — complex conditions, more readable nested
     "SIM103",   # return not — if/return False/return True reads clearer

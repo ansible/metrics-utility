@@ -20,7 +20,7 @@ jobs:
           fetch-depth: 0
 
       - name: "Install uv"
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: "Set up Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
@@ -42,7 +42,7 @@ jobs:
       - name: "Import SQL dump"
         run: |
           cat tools/docker/{roles,latest,conf_setting,main_hostmetric,main_instance,main_jobhostsummary,dab_feature_flags,main_indirectmanagednodeaudit}.sql \
-            | sudo su - postgres -c psql \
+            | sudo su - postgres -c 'psql -v ON_ERROR_STOP=1' \
               2> >(while IFS= read -r line; do
                 if [[ "$line" == ERROR:* ]]; then
                   echo "::error title=PostgreSQL import::$line"
@@ -79,7 +79,7 @@ jobs:
           done
 
       - name: "Set up Go"
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/mock-segment-server/go.mod
 
@@ -105,7 +105,7 @@ jobs:
           METRICS_UTILITY_DB_USER: "awx"
           METRICS_UTILITY_DB_PASSWORD: "awx"
           MOCK_SEGMENT_URL: "http://localhost:8765"
-          MOCK_PROMETHEUS_URL: "http://localhost:9090"
+          METRICS_UTILITY_PROMETHEUS_URL: "http://localhost:9090"
         run: |
           uv run pytest -s -v --cov=. --cov-branch --cov-report=xml
 
@@ -144,7 +144,7 @@ jobs:
             coverage_sha.txt
 
       - name: "Send code coverage report to Sonar Cloud (on upstream push)"
-        uses: SonarSource/sonarqube-scan-action@4d1dc0c91ee400dcf8a6dddf2f705ac36542e304 # v8.4.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         if: ${{ ! github.base_ref && github.repository == 'ansible/metrics-utility' }}
         env:
           SONAR_HOST_URL: https://sonarcloud.io
@@ -168,12 +168,15 @@ jobs:
           fetch-depth: 0
 
       - name: "Install uv"
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: "Set up Python"
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
         with:
           python-version-file: "pyproject.toml"
+
+      - name: "Install unixODBC runtime"
+        run: sudo apt-get update && sudo apt-get install -y libodbc2
 
       - name: "Set up postgresql"
         run: |
@@ -190,7 +193,7 @@ jobs:
       - name: "Import SQL dump"
         run: |
           cat tools/docker/{roles,latest,conf_setting,main_hostmetric,main_instance,main_jobhostsummary,dab_feature_flags,main_indirectmanagednodeaudit}.sql \
-            | sudo su - postgres -c psql \
+            | sudo su - postgres -c 'psql -v ON_ERROR_STOP=1' \
               2> >(while IFS= read -r line; do
                 if [[ "$line" == ERROR:* ]]; then
                   echo "::error title=PostgreSQL import::$line"
@@ -200,7 +203,7 @@ jobs:
               done)
 
       - name: "Set up Go"
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/mock-segment-server/go.mod
 
@@ -233,7 +236,7 @@ jobs:
           METRICS_SERVICE_MODE: test
           DJANGO_SETTINGS_MODULE: metrics_service.settings
         run: |
-          uv run python manage.py migrate --noinput
+          uv run --extra mssql python manage.py migrate --noinput
 
       - name: "Run metrics-service pytest"
         working-directory: metrics-service-checkout
@@ -251,4 +254,4 @@ jobs:
           METRICS_SERVICE_MODE: test
           MOCK_SEGMENT_URL: "http://localhost:8765"
         run: |
-          uv run pytest -s -v
+          uv run --extra mssql pytest -s -v

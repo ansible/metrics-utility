@@ -5,8 +5,10 @@
 - fix CCSPv2 `merge_json_sets` / `combine_json_values` crash on nested dict facts (AAP-101848)
 - remove django-ansible-base dependency
 - remove unused `kubernetes` dependency
-- `dashboard_jobs`: add `organization_name`
+- `dashboard_jobs`: add `organization_name` and `organization_ansible_id`; the latter is the DAB organization UUID as text, or null if unresolved
+- `unified_jobs_dashboard`: add `job_ids`; dashboard: add reconciliation query helpers and `job_ids_digest`, export `*_for_ids_query` helpers (AAP-103350)
 - reports: preserve literal text and native scalar types in spreadsheet output
+- CLI: drop compatibility with AAP releases before 2.7.20261111 (Controller 4.8.13), which provides the Controller-owned metrics utility PostgreSQL functions
 - TODO
 
 

@@ -16,7 +16,7 @@ import pytest
 from metrics_utility.test.util import run_gather_int
 
 
-MOCK_PROMETHEUS_URL = os.getenv('MOCK_PROMETHEUS_URL', 'http://localhost:9090')
+MOCK_PROMETHEUS_URL = os.getenv('METRICS_UTILITY_PROMETHEUS_URL', 'http://localhost:9090')
 
 K8S_TOKEN_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/token'
 K8S_CERT_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt'

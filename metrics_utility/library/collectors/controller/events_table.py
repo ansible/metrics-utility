@@ -1,14 +1,18 @@
 """Raw AWX automation event analytics collector."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
-from ..util import DataframeOutput, collector
+from ..util import DataframeOutput, collector, decode_sql_server_json_columns
 
 
 @collector
 def events_table(*, db=None, since=None, until=None, output=DataframeOutput()):
     """Return direct ``main_jobevent`` analytics rows for a modified window."""
     since_sql, until_sql = _window(since, until)
+    if getattr(db, 'vendor', None) == 'microsoft':
+        since_sql, until_sql = _window(since.astimezone(UTC), until.astimezone(UTC))
+        result = output.sql(db, _mssql_events_query(since_sql, until_sql))
+        return decode_sql_server_json_columns(result, ('warnings', 'deprecations'))
     query = f"""
         SELECT
             main_jobevent.id,
@@ -56,6 +60,54 @@ def events_table(*, db=None, since=None, until=None, output=DataframeOutput()):
         ORDER BY main_jobevent.id ASC
     """
     return output.sql(db, query)
+
+
+def _mssql_events_query(since_sql, until_sql):
+    """Project event JSON on SQL Server without returning artifact data."""
+    return f"""
+        SELECT
+            main_jobevent.id, main_jobevent.created, main_jobevent.modified, main_jobevent.job_created,
+            main_jobevent.uuid, main_jobevent.parent_uuid, main_jobevent.event,
+            x.task_action, x.resolved_action, x.resolved_role,
+            CASE WHEN main_jobevent.event = 'playbook_on_stats' THEN (
+                SELECT N'{{' + COALESCE(STRING_AGG(CAST(
+                    N'"' + STRING_ESCAPE(properties.[key], 'json') + N'": ' +
+                    CASE properties.[type]
+                        WHEN 0 THEN N'null'
+                        WHEN 1 THEN N'"' + STRING_ESCAPE(properties.[value], 'json') + N'"'
+                        ELSE properties.[value]
+                    END AS nvarchar(max)), N', '), N'') + N'}}'
+                FROM OPENJSON(ed.event_data) properties
+                WHERE CONCAT(properties.[key], N'.') <> N'artifact_data.'
+            ) END AS playbook_on_stats,
+            main_jobevent.failed, main_jobevent.changed, main_jobevent.playbook, main_jobevent.play,
+            main_jobevent.task, main_jobevent.role, main_jobevent.job_id, main_jobevent.host_id, main_jobevent.host_name,
+            CONVERT(datetimeoffset, x.start_value) AS start,
+            CONVERT(datetimeoffset, x.end_value) AS [end],
+            x.duration,
+            CASE warning_data.[type]
+                WHEN 0 THEN N'null'
+                WHEN 1 THEN N'"' + STRING_ESCAPE(warning_data.[value], 'json') + N'"'
+                ELSE warning_data.[value]
+            END AS warnings,
+            CASE deprecation_data.[type]
+                WHEN 0 THEN N'null'
+                WHEN 1 THEN N'"' + STRING_ESCAPE(deprecation_data.[value], 'json') + N'"'
+                ELSE deprecation_data.[value]
+            END AS deprecations
+        FROM main_jobevent
+        CROSS APPLY (SELECT REPLACE(CAST(main_jobevent.event_data AS nvarchar(max)), '\\u', '\\u005cu') AS event_data) AS ed
+        OUTER APPLY OPENJSON(ed.event_data) WITH (
+            task_action nvarchar(max) '$.task_action', resolved_action nvarchar(max) '$.resolved_action',
+            resolved_role nvarchar(max) '$.resolved_role', start_value nvarchar(max) '$.start',
+            end_value nvarchar(max) '$.end', duration nvarchar(max) '$.duration', res nvarchar(max) '$.res' AS JSON
+        ) AS x
+        OUTER APPLY (SELECT TOP (1) [value], [type] FROM OPENJSON(x.res) WHERE [key] = N'warnings') AS warning_data
+        OUTER APPLY (SELECT TOP (1) [value], [type] FROM OPENJSON(x.res) WHERE [key] = N'deprecations') AS deprecation_data
+        WHERE main_jobevent.modified > {since_sql}
+          AND main_jobevent.modified <= {until_sql}
+        ORDER BY main_jobevent.id ASC
+    """
 
 
 def _window(since, until):

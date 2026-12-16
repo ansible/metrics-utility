@@ -1,12 +1,13 @@
 """Collector for unified_jobs extended with dashboard-specific fields."""
 
-import operator
+import json
 
-from ..util import DataframeOutput, collector, date_where
+from ..util import DataframeOutput, as_int, as_int_list, collector, date_where
+from ._organization_registry import organization_registry_sql
 
 
 @collector
-def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, batch_size=None, output=DataframeOutput()):
+def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, batch_size=None, job_ids=None, output=DataframeOutput()):
     """Collect unified job records with additional fields required by the automation-reports dashboard.
 
     Extends the base ``unified_jobs`` query with project name, launched-by user,
@@ -14,9 +15,11 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
     ``JobData`` and ``JobLabel`` records without a separate DB round-trip.
 
     Filters by ``finished`` timestamp (consistent with the anonymised rollup
-    pipeline). Only jobs with status ``failed`` or ``successful`` and
-    ``launch_type != 'sync'`` are useful to the dashboard, but filtering is
+    pipeline). Returns every unified job type and status; filtering is
     intentionally left to the caller so this collector can be reused broadly.
+
+    Emits ``organization_ansible_id`` (text) via a left join to the DAB resource registry
+    (NULL on pre-DAB AWX, detected by a ``to_regclass`` probe; skipped when *db* is None).
 
     Args:
         db: Django database connection.
@@ -27,32 +30,60 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             the previous page to fetch the next one.
         batch_size: Optional maximum number of rows to return, ordered by job ID.
             A page with fewer rows than *batch_size* is the last one.
+        job_ids: Optional iterable of job IDs (list, tuple, set, numpy array, pandas Series). When
+            provided, only these jobs are returned, with the same columns as without it (used by the daily
+            dashboard reconciliation to fetch missing jobs). It is combined with the other filters; pass no
+            *since*/*until* to select by ID only. An empty iterable returns no rows.
         output: Output adapter (defaults to :class:`~..util.DataframeOutput`).
 
     Returns:
         pandas DataFrame or list of CSV file paths depending on *output*.
 
     Raises:
-        ValueError: If *batch_size* is not a positive integer, or *after_id* is not an integer.
+        ValueError: If *batch_size* is not a positive integer, *after_id* is not an integer, or
+            *job_ids* is a string, bytes (``bytes``, ``bytearray``, ``memoryview``), a mapping, a DataFrame, not
+            iterable, or contains a value that is not an integer in the bigint range.
     """
+    is_mssql = getattr(db, 'vendor', None) == 'microsoft'
     id_where = ''
     limit = ''
+    top = ''
+    params = None
     if after_id is not None:
-        if isinstance(after_id, bool):
-            raise ValueError(f'after_id must be an integer, got {after_id!r}')
-        try:
-            # operator.index accepts integer-like values (e.g. numpy integers from a DataFrame) and returns an int
-            after_id = operator.index(after_id)
-        except TypeError:
-            raise ValueError(f'after_id must be an integer, got {after_id!r}') from None
+        after_id = as_int(after_id, 'after_id')
         id_where = f'AND main_unifiedjob.id > {after_id}'
     if batch_size is not None:
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
             raise ValueError(f'batch_size must be a positive integer, got {batch_size!r}')
-        limit = f'LIMIT {batch_size}'
+        if is_mssql:
+            top = f' TOP ({batch_size})'
+        else:
+            limit = f'LIMIT {batch_size}'
+
+    if job_ids is not None:
+        ids = as_int_list(job_ids, 'job_ids')
+        if is_mssql:
+            # One JSON parameter avoids SQL Server's 2100-parameter limit, including for empty lists.
+            params = [json.dumps(ids)]
+            id_where += ' AND main_unifiedjob.id IN (SELECT CAST([value] AS BIGINT) FROM OPENJSON(%s))'
+        else:
+            # psycopg parses '%' in a parameterized query, so literal percent signs must be escaped as '%%'.
+            params = [ids]
+            id_where += ' AND main_unifiedjob.id = ANY(%s::bigint[])'
+
+    date_filter = date_where('main_unifiedjob.finished', since, until, vendor=getattr(db, 'vendor', None))
+    launch_filter = "main_unifiedjob.launch_type IN ('manual', 'relaunch')"
+    label_value = 'l.label_id::text'
+    if is_mssql:
+        # SQL Server compares strings after padding trailing spaces; the suffix
+        # preserves the PostgreSQL launch-type semantics for those values.
+        launch_filter = "CONCAT(main_unifiedjob.launch_type, '.') IN ('manual.', 'relaunch.')"
+        label_value = 'CAST(l.label_id AS NVARCHAR(MAX))'
+
+    organization_uuid, registry_joins = organization_registry_sql(db)
 
     query = f"""
-        SELECT
+        SELECT{top}
             main_unifiedjob.id,
             main_unifiedjob.polymorphic_ctype_id,
             django_content_type.model,
@@ -85,31 +116,35 @@ def unified_jobs_dashboard(*, db=None, since=None, until=None, after_id=None, ba
             main_project.scm_type,
             main_project.unifiedjobtemplate_ptr_id AS project_id,
             ujp.name AS project_name,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.id ELSE NULL END AS launched_by_id,
-            CASE WHEN main_unifiedjob.launch_type IN ('manual', 'relaunch')
+            CASE WHEN {launch_filter}
                  THEN auth_user.username ELSE NULL END AS launched_by_username,
-            (SELECT STRING_AGG(l.label_id::text, ',')
+            (SELECT STRING_AGG({label_value}, ',')
              FROM main_unifiedjob_labels l
              WHERE l.unifiedjob_id = main_unifiedjob.id) AS label_ids,
             (SELECT COUNT(*)
              FROM main_jobhostsummary
-             WHERE job_id = main_unifiedjob.id) AS num_hosts
+             WHERE job_id = main_unifiedjob.id) AS num_hosts,
+            {organization_uuid} AS organization_ansible_id
         FROM main_unifiedjob
         LEFT JOIN django_content_type ON main_unifiedjob.polymorphic_ctype_id = django_content_type.id
         LEFT JOIN main_job ON main_unifiedjob.id = main_job.unifiedjob_ptr_id
         LEFT JOIN main_inventory ON main_job.inventory_id = main_inventory.id
-        LEFT JOIN main_organization ON main_organization.id = main_unifiedjob.organization_id
+        LEFT JOIN main_organization ON main_organization.id = main_unifiedjob.organization_id{registry_joins}
         LEFT JOIN main_executionenvironment ON main_executionenvironment.id = main_unifiedjob.execution_environment_id
         LEFT JOIN main_project ON main_job.project_id = main_project.unifiedjobtemplate_ptr_id
         LEFT JOIN main_unifiedjobtemplate AS mut ON mut.id = main_unifiedjob.unified_job_template_id
         LEFT JOIN main_unifiedjobtemplate AS ujp ON ujp.id = main_project.unifiedjobtemplate_ptr_id
         LEFT JOIN auth_user ON auth_user.id = main_unifiedjob.created_by_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
+            {date_filter}
             {id_where}
         ORDER BY main_unifiedjob.id ASC
         {limit}
     """
 
-    return output.sql(db, query)
+    if params is None:
+        # Without job_ids the call is unchanged, so output adapters implementing only sql(db, query) keep working.
+        return output.sql(db, query)
+    return output.sql(db, query, params)

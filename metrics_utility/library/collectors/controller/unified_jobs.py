@@ -66,7 +66,7 @@ def unified_jobs(*, db=None, since=None, until=None, output=DataframeOutput()):
         LEFT JOIN main_unifiedjobtemplate AS mut
             ON mut.id = main_unifiedjob.unified_job_template_id
         WHERE
-            {date_where('main_unifiedjob.finished', since, until)}
+            {date_where('main_unifiedjob.finished', since, until, vendor=getattr(db, 'vendor', None))}
         ORDER BY main_unifiedjob.id ASC
     """
 

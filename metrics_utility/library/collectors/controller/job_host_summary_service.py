@@ -27,7 +27,7 @@ def job_host_summary_service(*, db=None, since=None, until=None, output=Datafram
             filtered_jobs AS (
                 SELECT mu.id
                 FROM main_unifiedjob mu
-                WHERE {date_where('mu.finished', since, until)}
+                WHERE {date_where('mu.finished', since, until, vendor=getattr(db, 'vendor', None))}
                 AND mu.finished IS NOT NULL
             )
         SELECT

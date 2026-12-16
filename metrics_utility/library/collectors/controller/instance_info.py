@@ -47,9 +47,18 @@ def instance_info(*, db=None, output=DictOutput()):
         LEFT JOIN ctrl_consumed cc ON cc.hostname = i.hostname
     """
 
+    if getattr(db, 'vendor', None) == 'microsoft':
+        query = query.replace('%(ctrl_impact)s', '%s')
+        # mssql-django can prepend a DECLARE for parameters in grouped queries;
+        # a following CTE must start a new statement.
+        query = query.replace('WITH exec_consumed', ';WITH exec_consumed', 1)
+        params = [control_task_impact]
+    else:
+        params = {'ctrl_impact': control_task_impact}
+
     info = {}
     with db.cursor() as cursor:
-        cursor.execute(query, {'ctrl_impact': control_task_impact})
+        cursor.execute(query, params)
         for row in cursor.fetchall():
             uuid, _hostname, version, capacity, cpu, memory, managed_by_policy, enabled, node_type, consumed_capacity = row
             info[uuid] = {
@@ -69,9 +78,10 @@ def instance_info(*, db=None, output=DictOutput()):
 
 def _get_control_task_impact(db):
     """Read AWX_CONTROL_NODE_TASK_IMPACT from conf_setting, default 1."""
-    query = """
+    key_column = '[key]' if getattr(db, 'vendor', None) == 'microsoft' else 'key'
+    query = f"""
         SELECT value FROM conf_setting
-        WHERE key = 'AWX_CONTROL_NODE_TASK_IMPACT'
+        WHERE {key_column} = 'AWX_CONTROL_NODE_TASK_IMPACT'
     """
     with db.cursor() as cursor:
         cursor.execute(query)

@@ -11,7 +11,17 @@ def inventory_counts_org(*, db=None, output=DataframeOutput()):
     NULL organization IDs are retained as an unassigned group. Host and source
     counts are aggregated per inventory before joining, avoiding join fan-out.
     """
-    query = """
+    is_mssql = getattr(db, 'vendor', None) == 'microsoft'
+    organization_order = (
+        'CASE WHEN main_organization.name IS NULL THEN 1 ELSE 0 END, main_organization.name' if is_mssql else 'organization_name NULLS LAST'
+    )
+    host_count = 'COALESCE(SUM(host_counts.host_count), 0)'
+    source_count = 'COALESCE(SUM(source_counts.source_count), 0)'
+    if is_mssql:
+        # PostgreSQL SUM(bigint) is numeric; preserve its serialized decimal shape.
+        host_count = f'CAST({host_count} AS DECIMAL(38, 0))'
+        source_count = f'CAST({source_count} AS DECIMAL(38, 0))'
+    query = f"""
         WITH host_counts AS (
             SELECT inventory_id, COUNT(DISTINCT id) AS host_count
             FROM main_host
@@ -26,8 +36,8 @@ def inventory_counts_org(*, db=None, output=DataframeOutput()):
             main_organization.name AS organization_name,
             COALESCE(NULLIF(main_inventory.kind, ''), 'normal') AS inventory_kind,
             COUNT(main_inventory.id) AS inventory_count,
-            COALESCE(SUM(host_counts.host_count), 0) AS host_count,
-            COALESCE(SUM(source_counts.source_count), 0) AS source_count
+            {host_count} AS host_count,
+            {source_count} AS source_count
         FROM main_inventory
         LEFT JOIN main_organization
             ON main_organization.id = main_inventory.organization_id
@@ -40,7 +50,7 @@ def inventory_counts_org(*, db=None, output=DataframeOutput()):
             main_inventory.organization_id,
             main_organization.name,
             COALESCE(NULLIF(main_inventory.kind, ''), 'normal')
-        ORDER BY organization_name NULLS LAST, organization_id, inventory_kind
+        ORDER BY {organization_order}, organization_id, inventory_kind
     """
 
     return output.sql(db, query)
