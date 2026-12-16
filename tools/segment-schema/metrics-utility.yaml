@@ -80,6 +80,17 @@ components:
             $ref: '#/components/schemas/IndirectNodesByModule'
           title: Indirect Nodes By Module
           type: array
+        summary_metadata:
+          $ref: '#/components/schemas/SummaryMetadata'
+        dashboard_telemetry:
+          items:
+            $ref: '#/components/schemas/DashboardTelemetry'
+          title: Dashboard Telemetry
+          type: array
+        leaderboard_telemetry:
+          $ref: '#/components/schemas/LeaderboardTelemetry'
+        api_usage_telemetry:
+          $ref: '#/components/schemas/ApiUsageTelemetry'
         module_stats:
           items:
             $ref: '#/components/schemas/ModuleStats'
@@ -112,6 +123,28 @@ components:
       - indirect_nodes_by_collection
       - indirect_nodes_by_module
       title: AnonymizedPayload
+      type: object
+    ApiUsageTelemetry:
+      additionalProperties: false
+      properties:
+        available:
+          title: Available
+          type: boolean
+        total_requests:
+          title: Total Requests
+          type: integer
+        by_endpoint:
+          additionalProperties:
+            additionalProperties:
+              type: integer
+            type: object
+          title: By Endpoint
+          type: object
+      required:
+      - available
+      - total_requests
+      - by_endpoint
+      title: ApiUsageTelemetry
       type: object
     CollectionStats:
       additionalProperties: false
@@ -234,6 +267,46 @@ components:
       - collection
       - unique_hosts_total
       title: CollectionStats
+      type: object
+    DashboardTelemetry:
+      additionalProperties: false
+      properties:
+        task_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task Name
+        success:
+          title: Success
+          type: boolean
+        collection_duration_ms:
+          anyOf:
+          - type: integer
+          - type: number
+          title: Collection Duration Ms
+        number_of_records_processed:
+          title: Number Of Records Processed
+          type: integer
+        database_query_time_ms:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Database Query Time Ms
+        cache_hit_rate:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Cache Hit Rate
+      required:
+      - task_name
+      - success
+      - collection_duration_ms
+      - number_of_records_processed
+      - database_query_time_ms
+      - cache_hit_rate
+      title: DashboardTelemetry
       type: object
     IndirectNodesByCollection:
       additionalProperties: false
@@ -855,6 +928,22 @@ components:
       - ansible_versions
       title: JobsByLaunchType
       type: object
+    LeaderboardTelemetry:
+      additionalProperties: false
+      properties:
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+        observed_at:
+          title: Observed At
+          type: string
+      required:
+      - enabled
+      - observed_at
+      title: LeaderboardTelemetry
+      type: object
     ModuleStats:
       additionalProperties: false
       properties:
@@ -1276,4 +1365,35 @@ components:
       - rollup_period_task_unreachable_total
       - rollup_period_task_ignored_total
       title: Statistics
+      type: object
+    SummaryMetadata:
+      additionalProperties: false
+      properties:
+        summary_date:
+          title: Summary Date
+          type: string
+        hourly_collections_count:
+          title: Hourly Collections Count
+          type: integer
+        missing_hours:
+          items:
+            anyOf:
+            - type: integer
+            - type: string
+          title: Missing Hours
+          type: array
+        aggregation_timestamp:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Aggregation Timestamp
+        install_type:
+          title: Install Type
+          type: string
+      required:
+      - summary_date
+      - hourly_collections_count
+      - missing_hours
+      - aggregation_timestamp
+      title: SummaryMetadata
       type: object
