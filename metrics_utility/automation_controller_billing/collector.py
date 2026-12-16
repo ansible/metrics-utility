@@ -147,13 +147,12 @@ class Collector(base.Collector):
         # We need to wait on analytics lock, to update the last collected timestamp settings
         # so we don't clash with analytics job collection.
         with lock('gather_analytics_lock', wait=True, db=connection):
-            # We need to load fresh settings again as we're obtaning the lock, since
-            # Analytics job could have changed this on the background and we'd be resetting
-            # the Analytics values here.
+            # Re-read under the lock: Analytics may have updated these settings
+            # in the background, and a stale snapshot would clobber them.
             try:
                 fresh_entries = get_last_entries_from_db(strict=True)
             except Exception as e:
-                # Never persist over data we could not read (DB error or malformed row).
+                # Unreadable fresh state: never persist over it.
                 logger.error(f'Not saving AUTOMATION_ANALYTICS_LAST_ENTRIES: failed to read fresh entries: {e}')
                 return
             self.last_gathered_entries = fresh_entries

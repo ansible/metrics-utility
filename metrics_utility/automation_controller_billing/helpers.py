@@ -19,18 +19,18 @@ _SCALAR_TYPES = frozenset({str, int, float, bool})
 
 def get_last_entries_from_db(strict=False) -> dict:
     """
-    Get AUTOMATION_ANALYTICS_LAST_ENTRIES directly from database.
+    Read AUTOMATION_ANALYTICS_LAST_ENTRIES directly from the database.
 
     Args:
-        strict: When True, raise on any failure to read usable entries (query
-            error, existing row with an empty value, malformed JSON, or a
-            non-dict payload). A missing row still returns {} so callers can
-            bootstrap a fresh value. In non-strict mode (default) any failure
-            is logged and {} is returned.
+        strict: Raise on any failure to read usable entries (query error,
+            existing row with an empty value, malformed JSON, non-dict
+            payload). A missing row still returns {} so callers can bootstrap
+            a fresh value. Non-strict (default) logs and returns {} on any
+            failure.
 
     Returns:
-        Dict mapping collector keys to datetimes. {} when the row is missing,
-        or on any error in non-strict mode.
+        Dict mapping collector keys to datetimes; {} when the row is missing
+        or, in non-strict mode, on any error.
     """
     try:
         return _read_last_entries_from_db()
@@ -52,14 +52,14 @@ def _read_last_entries_from_db() -> dict:
         result = cursor.fetchone()
 
     if result is None:
-        # No row yet - allow bootstrap with an empty dict.
+        # Missing row: bootstrap with an empty dict.
         return {}
 
     if not result[0]:
         raise ValueError('AUTOMATION_ANALYTICS_LAST_ENTRIES row exists but value is empty')
 
     json_in_json = json.loads(result[0])
-    parsed = json.loads(json_in_json, object_hook=_datetime_hook)  # This is the JSON value
+    parsed = json.loads(json_in_json, object_hook=_datetime_hook)
 
     if not isinstance(parsed, dict):
         raise ValueError('AUTOMATION_ANALYTICS_LAST_ENTRIES is not a JSON object')

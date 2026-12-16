@@ -54,8 +54,8 @@ def test_merges_gather_keys_and_preserves_concurrent_keys(collector):
     collector.packages = {'default': [_FakePackage({'jobs': utcdt('2024-07-01')})]}
     save, _ = _finalize(collector, _row({'jobs': '2024-05-01T00:00:00Z', 'other': '2024-06-01T00:00:00Z'}))
     saved = save.call_args[0][0]
-    assert saved['jobs'] == utcdt('2024-07-01')  # this gather's update wins
-    assert saved['other'] == utcdt('2024-06-01')  # concurrent unrelated key preserved
+    assert saved['jobs'] == utcdt('2024-07-01')
+    assert saved['other'] == utcdt('2024-06-01')
     assert 'stale_only' not in saved  # initialize-time dict not resurrected
 
 
