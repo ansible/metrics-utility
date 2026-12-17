@@ -6,6 +6,7 @@ from django.core.management.base import BaseCommand
 
 from metrics_utility.automation_controller_billing.collector import Collector
 from metrics_utility.exceptions import (
+    BadParameter,
     BadShipTarget,
     NoAnalyticsCollected,
 )
@@ -97,22 +98,22 @@ class Command(BaseCommand):
         """
         if options.get('verbose'):
             debug()
+
+        opt_ship = options.get('ship')
+        opt_dry_run = options.get('dry-run')
+        if opt_ship and opt_dry_run:
+            raise BadParameter('The --ship and --dry-run parameters cannot be used at the same time, set only one of these.')
+
         handle_env_validation('gather')
 
         opt_since = options.get('since')
         opt_until = options.get('until')
-        opt_ship = options.get('ship')
-        opt_dry_run = options.get('dry-run')
 
         since = parse_date_param(opt_since, self.help_texts, 'since')
         until = parse_date_param(opt_until, self.help_texts, 'until')
 
         ship_target = os.getenv('METRICS_UTILITY_SHIP_TARGET')
         extra_params = self._handle_ship_target(ship_target)
-
-        if opt_ship and opt_dry_run:
-            logger.error('Arguments --ship and --dry-run cannot be processed at the same time, set only one of these.')
-            return
 
         collector = Collector(
             collection_type=Collector.MANUAL_COLLECTION if opt_ship else Collector.DRY_RUN,
