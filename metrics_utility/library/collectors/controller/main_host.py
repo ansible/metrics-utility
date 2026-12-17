@@ -1,10 +1,9 @@
 """Collectors for host inventory data from the Controller database."""
 
 import json
-import re
 
 from ..util import CollectionOutput, DataframeOutput, collector, date_where, host_functions_available
-from .host_variables import extract_host_variables
+from .host_variables import extract_host_variables, parse_port
 
 
 _FACT_FIELDS = (
@@ -31,15 +30,7 @@ def _map_host_row(row):
     """Extract only public host values before producing collector output."""
     variables = extract_host_variables(row['_host_variables'], ('ansible_host', 'ansible_port', 'ansible_connection'))
     facts = extract_host_variables(row['_ansible_facts'], ('ansible_product_serial', 'ansible_machine_id', *_FACT_FIELDS))
-    port = variables['ansible_port']
-    if port is not None and re.fullmatch(r'[0-9]+', port):
-        # PostgreSQL casts matching ports to a signed 32-bit integer.
-        normalized = port.lstrip('0') or '0'
-        if len(normalized) > 10 or (len(normalized) == 10 and normalized > '2147483647'):
-            raise OverflowError('ansible_port is out of range for integer')
-        port = int(normalized)
-    else:
-        port = None
+    port = parse_port(variables['ansible_port'])
     row['ansible_host_variable'] = variables['ansible_host']
     row['canonical_facts'] = _jsonb_object(
         {
@@ -142,14 +133,7 @@ def _postgres_host_fallback_query(where):
 def _map_postgres_host_row(row, *, csv_output):
     """Insert selected variables into SQL-built facts, preserving JSONB loading."""
     variables = extract_host_variables(row['_host_variables'], ('ansible_host', 'ansible_port', 'ansible_connection'))
-    port = variables['ansible_port']
-    if port is not None and re.fullmatch(r'[0-9]+', port):
-        normalized = port.lstrip('0') or '0'
-        if len(normalized) > 10 or (len(normalized) == 10 and normalized > '2147483647'):
-            raise OverflowError('ansible_port is out of range for integer')
-        port = int(normalized)
-    else:
-        port = None
+    port = parse_port(variables['ansible_port'])
     row['ansible_host_variable'] = variables['ansible_host']
     for column in ('canonical_facts', 'facts'):
         original = row[column]

@@ -144,6 +144,16 @@ def extract_host_variables(raw, fields):
     return result
 
 
+def parse_port(value):
+    """Cast a variable port to a signed 32-bit integer, matching PostgreSQL."""
+    if value is not None and re.fullmatch(r'[0-9]+', value):
+        normalized = value.lstrip('0') or '0'
+        if len(normalized) > 10 or (len(normalized) == 10 and normalized > '2147483647'):
+            raise OverflowError('ansible_port is out of range for integer')
+        return int(normalized)
+    return None
+
+
 def extract_host_variable(raw, field):
     """Return one selected JSON/YAML variable."""
     return extract_host_variables(raw, (field,))[field]
