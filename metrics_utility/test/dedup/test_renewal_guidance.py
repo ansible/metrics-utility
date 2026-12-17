@@ -921,22 +921,45 @@ def test_empty_dataframe_matches_legacy(dedup_class, legacy_class):
     pd.testing.assert_frame_equal(actual, expected)
 
 
-@pytest.mark.parametrize('dedup_class, legacy_class', DEDUP_CLASS_PAIRS, ids=['renewal', 'hostname', 'experimental'])
-def test_index_column_semantics_match_legacy(dedup_class, legacy_class):
-    """Row skipping still keys off the DataFrame index (checked) and the 'index' column (recorded)."""
-    frame = make_host_metric_frame(DEDUP_DATASETS['duplicate_hostnames'])
-    frame.index = [10, 11, 12]  # labels intentionally no longer match the 'index' column
+@pytest.mark.parametrize(
+    'dedup_class, expected_groups, expected_counters, expected_counts',
+    [
+        (DedupRenewal, [['host-a', 'host-b'], ['host-c']], [36, 15], [2, 1]),
+        (DedupRenewalHostname, [['host-a'], ['host-b'], ['host-c']], [22, 14, 15], [1, 1, 1]),
+        (DedupRenewalExperimental, [['host-a', 'host-b'], ['host-c']], [36, 15], [2, 1]),
+    ],
+    ids=['renewal', 'hostname', 'experimental'],
+)
+def test_filtered_reset_index_divergent_saved_index(dedup_class, expected_groups, expected_counters, expected_counts):
+    """#723: after filtering + reset_index(drop=True) the saved 'index' diverges from positional labels."""
+    frame = (
+        make_host_metric_frame(
+            [
+                ('host-a', None, 'serial-1', 'machine-1', 1, False),  # counter 10, genuine duplicate of row 2
+                ('host-drop-1', None, 'serial-x', 'machine-x', 2, False),
+                ('host-a', None, 'serial-1', 'machine-1', 3, True),  # counter 12, deleted
+                ('host-drop-2', None, 'serial-y', 'machine-y', 4, False),
+                ('host-b', None, 'serial-1', 'machine-1', 5, False),  # counter 14, shares serial-1/machine-1
+                ('host-c', None, 'serial-9', 'machine-9', 6, False),  # counter 15
+            ]
+        )
+        .loc[[0, 2, 4, 5]]
+        .reset_index(drop=True)
+    )
+    assert frame['index'].tolist() == [0, 2, 4, 5]
+    assert frame.index.tolist() == [0, 1, 2, 3]
 
-    expected = run_dedup(legacy_class, frame, 3)
-    actual = run_dedup(dedup_class, frame, 3)
+    result = run_dedup(dedup_class, frame, 3)
 
-    pd.testing.assert_frame_equal(actual, expected)
+    assert [set(hostnames.split(', ')) for hostnames in result['hostnames']] == [set(group) for group in expected_groups]
+    assert result['automated_counter'].tolist() == expected_counters
+    assert result['hostmetric_record_count'].tolist() == expected_counts
 
 
 @pytest.mark.parametrize('iterations', [0, 1, 3])
-@pytest.mark.parametrize('dedup_class, legacy_class', DEDUP_CLASS_PAIRS, ids=['renewal', 'hostname', 'experimental'])
-def test_duplicate_index_values_match_legacy(dedup_class, legacy_class, iterations):
-    """Repeated 'index' column values make exact duplicate rows possible: they are still collapsed."""
+@pytest.mark.parametrize('dedup_class', [DedupRenewal, DedupRenewalHostname, DedupRenewalExperimental])
+def test_duplicate_index_values_collapse_and_emit_once(dedup_class, iterations):
+    """Repeated saved 'index' values: each group is emitted exactly once."""
     frame = make_host_metric_frame(
         [
             ('host-a', None, 'serial-1', 'machine-1', 1, False),
@@ -947,10 +970,17 @@ def test_duplicate_index_values_match_legacy(dedup_class, legacy_class, iteratio
     frame.loc[1] = frame.loc[0]
     frame['index'] = [0, 0, 1]
 
-    expected = run_dedup(legacy_class, frame, iterations)
-    actual = run_dedup(dedup_class, frame, iterations)
+    result = run_dedup(dedup_class, frame, iterations)
 
-    pd.testing.assert_frame_equal(actual, expected)
+    emitted = [hostname for hostnames in result['hostnames'] for hostname in hostnames.split(', ')]
+    assert emitted.count('host-a') == emitted.count('host-b') == 1
+    if dedup_class is DedupRenewalHostname or (dedup_class is DedupRenewal and iterations == 0):
+        # hostname mode never merges distinct hostnames; iterations=0 skips serial expansion
+        assert result['automated_counter'].tolist() == [20, 12]
+    else:
+        # serial-1/machine-1 joins host-b into the host-a group
+        assert result['hostmetric_record_count'].tolist() == [2]
+        assert result['automated_counter'].tolist() == [22 if dedup_class is DedupRenewal else 32]
 
 
 @pytest.mark.parametrize('iterations', [1, 3])
@@ -966,10 +996,9 @@ def test_duplicate_index_values_collapse_identical_rows(iterations):
 
     result = run_dedup(DedupRenewal, frame, iterations)
 
-    # The repeated 'index' value makes the second label re-emit the same group (legacy quirk),
-    # but the duplicated row itself is still collapsed: counters are 10, not 20.
-    assert result['hostmetric_record_count'].tolist() == [1, 1]
-    assert result['automated_counter'].tolist() == [10, 10]
+    # repeated 'index' value: duplicated row collapses, group emitted once (legacy re-emitted it)
+    assert result['hostmetric_record_count'].tolist() == [1]
+    assert result['automated_counter'].tolist() == [10]
 
 
 def test_random_frames_match_legacy():
