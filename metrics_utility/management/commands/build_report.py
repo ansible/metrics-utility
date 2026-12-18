@@ -10,7 +10,7 @@ from metrics_utility.automation_controller_billing.dedup.factory import Factory 
 from metrics_utility.automation_controller_billing.extract.factory import Factory as ExtractorFactory
 from metrics_utility.automation_controller_billing.report.factory import Factory as ReportFactory
 from metrics_utility.automation_controller_billing.report_saver.factory import Factory as ReportSaverFactory
-from metrics_utility.exceptions import BadRequiredEnvVar, BadShipTarget, MissingRequiredEnvVar
+from metrics_utility.exceptions import BadRequiredEnvVar, BadShipTarget, FailedToSaveReport, MissingRequiredEnvVar
 from metrics_utility.logger import debug, logger
 from metrics_utility.management.validation import (
     date_format_text,
@@ -243,7 +243,8 @@ class Command(BaseCommand):
             del report_engine, report_definition
 
         # Save the report to the configured destination
-        report_saver_engine.save(report_spreadsheet)
+        if report_saver_engine.save(report_spreadsheet) is False:
+            raise FailedToSaveReport(f'Could not save report into {ship_target}: {report_saver_engine.report_spreadsheet_destination_path}')
         logger.info(f'Report generated into {ship_target}: {report_saver_engine.report_spreadsheet_destination_path}')
 
     def _handle_ship_target(self, ship_target):
