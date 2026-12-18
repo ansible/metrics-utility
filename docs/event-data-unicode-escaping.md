@@ -90,13 +90,15 @@ Current metrics-utility occurrences are:
 - `metrics_utility/library/collectors/controller/main_jobevent.py`
 - `metrics_utility/library/collectors/controller/main_jobevent_service.py`
 
-## Relationship to `ensure_functions`
+## Historical relationship to AWX host-variable helpers
 
-The event collectors do not call `ensure_functions()` and do not use either of
-the functions it installs. The replacement and the functions proposed in AWX PR
+The event collectors never called the former `ensure_functions()` helper and did
+not use either of the functions it installed. The event-data replacement and the
+host-variable functions introduced by AWX PR
 [#16458](https://github.com/ansible/awx/pull/16458) are separate concerns.
 
-`ensure_functions()` installs:
+Before metrics-utility#675, `ensure_functions()` installed these PostgreSQL
+functions when they were missing:
 
 - `metrics_utility_is_valid_json(text)`
 - `metrics_utility_parse_yaml_field(text, text)`
@@ -108,8 +110,13 @@ They are used only to read `main_host.variables` in these collectors:
 - `main_host_daily`
 - `main_hostmetric`
 
-The event-related comment on AWX PR #16458 prompted this investigation, but the
-event data is not made readable by those functions.
+AWX now owns those functions in migration `0212_create_metrics_utility_functions.py`,
+so current PostgreSQL installs receive them from the Controller schema. In
+metrics-utility `devel`, PostgreSQL collectors use the database helpers when
+available and otherwise parse the selected host fields in Python without writing
+to the Controller database. SQL Server always uses that read-only Python path;
+its event-data JSON uses native SQL Server functions where appropriate. The event
+data is not made readable by the host-variable helpers.
 
 ## Side effects
 
