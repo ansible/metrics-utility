@@ -6,6 +6,7 @@ from django.conf import settings
 
 from metrics_utility import base
 from metrics_utility.automation_controller_billing.base.s3_handler import S3Handler
+from metrics_utility.exceptions import FailedToUploadPayload
 from metrics_utility.logger import logger
 
 
@@ -62,7 +63,13 @@ class PackageS3(base.Package):
         destination_path = self._destination_path(self.collector.billing_provider_params['ship_path'], since, os.path.basename(self.tar_path))
 
         s3_handler = S3Handler(params=self.collector.billing_provider_params)
-        s3_handler.upload_file(self.tar_path, object_name=destination_path)
+        # S3Handler.upload_file returns None on success and False on an explicit failure;
+        # anything other than an explicit False is treated as success.
+        upload_result = s3_handler.upload_file(self.tar_path, object_name=destination_path)
+        if upload_result is False:
+            # Stop the gather so timestamps are not persisted and later slices don't skip the window.
+            self.shipping_successful = False
+            raise FailedToUploadPayload(f'Failed to upload {self.tar_path} to S3 object {destination_path}')
 
         logger.debug(f'tarball saved to: {destination_path}')
 
