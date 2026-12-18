@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
@@ -78,6 +79,7 @@ class Collector(base.Collector):
             self._gather_initialize(dest, subset, since, until)
 
             if not self._gather_config():
+                self._cleanup_failed_gather(dest)
                 return None
 
             self._gather_json_collections()
@@ -99,13 +101,52 @@ class Collector(base.Collector):
         # Extend the config collection to contain billing specific info.
         # Only non-secret metadata is persisted: credentials and transport settings are
         # needed at ship time, never in the payload archive uploaded to the remote endpoint.
-        safe_billing_provider_params = {k: v for k, v in (self.billing_provider_params or {}).items() if k in ALLOWED_CONFIG_BILLING_KEYS}
         config_collection = self.collections['config']
-        data = json.loads(config_collection.data)
+
+        if not config_collection.gathering_successful or config_collection.data is None:
+            # Collection.gather already logged the underlying diagnostic with a traceback.
+            logger.error(
+                f"Config collection '{config_collection.filename}' could not be gathered; "
+                'see the preceding error for the underlying diagnostic. Aborting gather: '
+                'no data will be shipped and last-gathered timestamps will not be advanced.'
+            )
+            return False
+
+        try:
+            data = json.loads(config_collection.data)
+        except ValueError:
+            # Never echo the raw payload: it may contain credentials.
+            logger.error(
+                f"Config collection '{config_collection.filename}' could not be decoded; "
+                'aborting gather: no data will be shipped and last-gathered timestamps will not be advanced.'
+            )
+            return False
+
+        if not isinstance(data, dict):
+            logger.error(
+                f"Config collection '{config_collection.filename}' did not decode to an object; "
+                'aborting gather: no data will be shipped and last-gathered timestamps will not be advanced.'
+            )
+            return False
+
+        safe_billing_provider_params = {k: v for k, v in (self.billing_provider_params or {}).items() if k in ALLOWED_CONFIG_BILLING_KEYS}
         data['billing_provider_params'] = safe_billing_provider_params
         config_collection._save_gathering(data)
 
         return True
+
+    def _cleanup_failed_gather(self, dest):
+        """Remove staging created by this gather after an abort.
+
+        Only invocation-owned paths are removed: the temp root when we created one
+        (no caller-supplied dest), otherwise just the staging directory we made inside
+        the caller-supplied dest. The caller-supplied dest itself is never removed.
+        """
+        if dest is None:
+            if self.tmp_dir is not None:
+                shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        elif self.gather_dir is not None:
+            shutil.rmtree(self.gather_dir, ignore_errors=True)
 
     @classmethod
     def registered_collectors(cls, module=None):
