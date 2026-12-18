@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import openpyxl
 import pytest
 
 from conftest import validate_cell, validate_sheet_columns, validate_sheet_tab_names
 from dateutil.relativedelta import relativedelta
+from django.db import connection, transaction
 
 from metrics_utility.test.util import run_build_int
 
@@ -87,11 +88,11 @@ expected_sheets = {
         },
         {
             'Number of\nAutomations': [
-                36,
-                21,
-                30,
-                24,
-                27,
+                12,
+                7,
+                10,
+                8,
+                9,
             ]
         },
         {
@@ -212,10 +213,10 @@ expected_sheets = {
         },
         {
             'Number of\nAutomations': [
-                15,
-                9,
-                18,
-                12,
+                5,
+                3,
+                6,
+                4,
             ]
         },
         {
@@ -228,10 +229,10 @@ expected_sheets = {
         },
         {
             'Number of\nDeletions': [
-                3,
-                6,
-                3,
-                3,
+                1,
+                2,
+                1,
+                1,
             ]
         },
         {
@@ -344,5 +345,60 @@ def test_import(cleanup):
 
         validate_cell(wb, sh, 'D1', now.strftime('Updated: %b %d, %Y'))
 
+    finally:
+        wb.close()
+
+
+@pytest.mark.parametrize(
+    'since,days_ago,expected_total,expected_peak,expected_upper',
+    [('120days', 46, 2, 1, 2), ('120days', 85, 2, 2, 2), ('7days', 46, 1, 1, 1)],
+)
+def test_ephemeral_peak_from_controller_metrics(tmp_path, since, days_ago, expected_total, expected_peak, expected_upper):
+    """Exercise inventory fan-out, a gap between rebuilds, and a deleted local target through XLSX."""
+    today = datetime.now(UTC).date()
+    first, middle, last = (today - timedelta(days=n) for n in (91, days_ago, 1))
+    # Shadow only the collector's source tables on this connection, never the shared fixtures.
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('CREATE TEMP TABLE main_hostmetric ON COMMIT DROP AS SELECT * FROM public.main_hostmetric WITH NO DATA')
+        cursor.execute('CREATE TEMP TABLE main_host ON COMMIT DROP AS SELECT * FROM public.main_host WITH NO DATA')
+        cursor.executemany(
+            'INSERT INTO main_hostmetric (id, hostname, first_automation, last_automation, automated_counter, deleted_counter, deleted) '
+            'VALUES (%s,%s,%s,%s,%s,%s,%s)',
+            [(1, 'recycled', first, last, 3, 2, False), (2, 'middle', middle, middle, 1, 1, True), (3, 'stable', first, last, 8, 1, False)],
+        )
+        cursor.executemany(
+            'INSERT INTO main_host (id, inventory_id, name, variables, ansible_facts) VALUES (%s,%s,%s,%s,%s)',
+            [
+                (i, i, name, variables, '{"ansible_machine_id":"ee"}')
+                for i, (name, variables) in enumerate(
+                    [
+                        ('recycled', "ansible_connection: 'local'\nansible_host: localhost"),
+                        ('middle', "ansible_connection: 'ansible.builtin.local'\nansible_host: localhost"),
+                        ('stable', "ansible_connection: 'ansible.legacy.local'\nansible_host: localhost"),
+                        ('stable', '{"ansible_connection":"local","ansible_host":"localhost"}'),
+                    ],
+                    start=1,
+                )
+            ],
+        )
+        run_build_int({**env_vars, 'METRICS_UTILITY_SHIP_PATH': str(tmp_path)}, {'since': since, 'ephemeral': '30days', 'force': True})
+
+    wb = openpyxl.load_workbook(next(tmp_path.rglob('*.xlsx')), read_only=True)
+    try:
+        summary = {row[0]: row[1] for row in wb['Usage Reporting'].values}
+        assert summary['Automated hosts'] == 1
+        assert summary['Ephemeral automated hosts total'] == expected_total
+        assert summary['Peak ephemeral hosts in a window\n(observed automation dates)'] == expected_peak
+        assert summary['Peak ephemeral hosts in a window\n(upper estimate from lifecycle spans)'] == expected_upper
+        assert summary['Merge-suspect host records\n(may hide distinct ephemeral hosts)'] == 0
+        stable = next(row for row in wb['Managed nodes'].values if row[0] == 'stable')
+        assert stable[3:6] == (8, 90, 1)
+        details = {row[0]: row[-2:] for row in wb['Managed nodes ephemeral'].values}
+        assert details['recycled'] == (True, False)
+        assert ('middle' in details) == (expected_total == 2)
+        if since == '7days':
+            windows = list(wb['Managed nodes ephemeral usage'].values)
+            assert len(windows) == 2  # header and one partial window
+            assert windows[1][2:4] == (1, 1)
     finally:
         wb.close()
