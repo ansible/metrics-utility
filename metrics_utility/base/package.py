@@ -234,13 +234,9 @@ class Package:
     #
 
     def _collection_to_tar(self, tar, collection):
-        try:
-            if not collection.is_empty():
-                collection.add_to_tar(tar)
-                self.manifest.add_collection(collection)
-        except Exception as e:
-            logger.exception(f'Could not generate metric {collection.filename}: {e}')
-            return
+        if not collection.is_empty():
+            collection.add_to_tar(tar)
+            self.manifest.add_collection(collection)
 
     def _send_data(self, url, files, session):
         if self.shipping_auth_mode() == self.SHIPPING_AUTH_USERPASS:
@@ -264,7 +260,10 @@ class Package:
 
     def _config_to_tar(self, tar):
         if self.collector.collections['config'] is None:
-            logger.error("'config' collector data is missing, and is required to ship.")
+            message = "'config' collector data is missing, and is required to ship."
+            if self.collector.ship:
+                raise RuntimeError(message)
+            logger.error(message)
             return False
         else:
             self._collection_to_tar(tar, self.collector.collections['config'])
@@ -319,20 +318,14 @@ class Package:
         return identity
 
     def _data_collection_status_to_tar(self, tar):
-        try:
-            self.data_collection_status.gather()
-            self.data_collection_status.add_to_tar(tar)
-            self.manifest.add_collection(self.data_collection_status)
-        except Exception as e:
-            logger.exception(f'Could not generate {self.data_collection_status.filename}: {e}')
+        self.data_collection_status.gather()
+        self.data_collection_status.add_to_tar(tar)
+        self.manifest.add_collection(self.data_collection_status)
 
     def _manifest_to_tar(self, tar):
-        try:
-            self.manifest.gather()
-            self.manifest.add_to_tar(tar)
-            self.add_collection(self.manifest)
-        except Exception as e:
-            logger.exception(f'Could not generate {self.manifest.filename}: {e}')
+        self.manifest.gather()
+        self.manifest.add_to_tar(tar)
+        self.add_collection(self.manifest)
 
     def _payload_content_type(self):
         return self.PAYLOAD_CONTENT_TYPE

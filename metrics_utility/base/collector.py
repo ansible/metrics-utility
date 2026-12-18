@@ -296,15 +296,20 @@ class Collector:
         :param package: Package
         """
         if not package.processed:
-            package.make_tgz()
+            made_tgz = package.make_tgz()
             try:
                 if self.ship:
+                    if not made_tgz:
+                        # Archive creation failed; abort the gather so later slices
+                        # don't ship and timestamps are not persisted. The failure
+                        # was already logged by make_tgz().
+                        raise RuntimeError(f'Failed to create analytics archive for package: {package.collection_keys}')
                     package.ship()
             except Exception:
-                # Shipping aborts the gather (e.g. FailedToUploadPayload); discard
-                # invocation-owned paths here so pipelines that do not wrap
-                # gather() (e.g. the billing override) also clean up. A cleanup
-                # failure is logged; the upload exception propagates unchanged.
+                # Shipping or archive creation aborts the gather (e.g. FailedToUploadPayload,
+                # or a failed make_tgz); discard invocation-owned paths here so pipelines
+                # that do not wrap gather() (e.g. the billing override) also clean up. A
+                # cleanup failure is logged; the original exception propagates unchanged.
                 try:
                     self._gather_cleanup()
                 except Exception as cleanup_error:

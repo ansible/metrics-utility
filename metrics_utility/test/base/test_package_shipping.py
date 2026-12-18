@@ -77,8 +77,8 @@ class _FakeCollection:
         pass
 
 
-def _make_tgz_package(tmp_path, collections):
-    collector = Collector()
+def _make_tgz_package(tmp_path, collections, collection_type=Collector.DRY_RUN):
+    collector = Collector(collection_type=collection_type)
     inv_root = tmp_path / 'inv'
     inv_root.mkdir()
     stage = inv_root / 'stage'
@@ -224,3 +224,46 @@ def test_make_tgz_keeps_partial_archive_and_logs_when_unlink_fails(tmp_path, mon
     assert gap_sentinel.read_bytes() == b'sentinel-0'
     assert package.tar_path is None
     assert any('Failed to remove incomplete analytics archive' in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize('fail_at', ['collection', 'data_collection_status', 'manifest'])
+def test_make_tgz_returns_false_when_add_to_tar_fails(tmp_path, monkeypatch, caplog, fail_at):
+    collection = _FakeCollection('rollup')
+    package = _make_tgz_package(tmp_path, [collection])
+
+    def fail_add_to_tar(*args, **kwargs):
+        raise RuntimeError('disk full')
+
+    if fail_at == 'collection':
+        monkeypatch.setattr(collection, 'add_to_tar', fail_add_to_tar)
+    elif fail_at == 'data_collection_status':
+        monkeypatch.setattr(package.data_collection_status, 'add_to_tar', fail_add_to_tar)
+    else:
+        monkeypatch.setattr(package.manifest, 'add_to_tar', fail_add_to_tar)
+
+    assert package.make_tgz() is False
+
+    assert package.tar_path is None
+    assert list(tmp_path.glob('analytics-*.tar.gz')) == []
+    assert any('Failed to write analytics archive file' in message for message in caplog.messages)
+
+
+def test_make_tgz_fails_when_config_is_missing_and_collector_ships(tmp_path, caplog):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')], collection_type=Collector.MANUAL_COLLECTION)
+    assert package.collector.ship is True
+
+    assert package.make_tgz() is False
+
+    assert package.tar_path is None
+    assert list(tmp_path.glob('analytics-*.tar.gz')) == []
+    assert any("'config' collector data is missing" in message for message in caplog.messages)
+
+
+def test_make_tgz_tolerates_missing_config_when_collector_does_not_ship(tmp_path, caplog):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')], collection_type=Collector.DRY_RUN)
+    assert package.collector.ship is False
+
+    assert package.make_tgz() is True
+
+    assert pathlib.Path(package.tar_path).exists()
+    assert any("'config' collector data is missing" in message for message in caplog.messages)

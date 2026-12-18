@@ -8,6 +8,7 @@ skip the already-gathered window on the next run).
 
 import datetime
 import pathlib
+import tarfile
 import tempfile
 
 from unittest.mock import ANY
@@ -61,6 +62,21 @@ def package(tmp_path):
     until = datetime.datetime(2024, 1, 2, tzinfo=datetime.UTC)
     package.collections = [type('FakeCollection', (), {'since': since, 'until': until})()]
     return package
+
+
+def _fail_first_archive(mocker):
+    """Make the first tarfile.open call fail; delegate the rest to the real tarfile module."""
+    real_open = tarfile.open
+    calls = {'count': 0}
+
+    def flaky_open(*args, **kwargs):
+        calls['count'] += 1
+        if calls['count'] == 1:
+            raise OSError('disk full')
+        return real_open(*args, **kwargs)
+
+    mocker.patch('metrics_utility.base.package.tarfile.open', side_effect=flaky_open)
+    return calls
 
 
 def _mock_s3(mocker, upload_return):
@@ -172,6 +188,102 @@ def test_retry_into_same_dest_after_failure_gather_succeeds(collector, mocker, t
     assert caller_tarball.read_text() == 'keep me too'
     assert not (dest / 'stage').exists()
     assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+
+
+def test_sliced_gather_first_slice_archive_failure_prevents_upload_and_timestamps(collector, mocker, tmp_path):
+    upload = _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+    _fail_first_archive(mocker)
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    caller_file = dest / 'caller-notes.txt'
+    caller_file.write_text('keep me')
+    caller_tarball = tmp_path / 'preexisting-bundle.tar.gz'
+    caller_tarball.write_text('keep me too')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=2)  # two one-day slices
+
+    with pytest.raises(RuntimeError, match='Failed to create analytics archive'):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    # the upload never happened ...
+    upload.assert_not_called()
+    # ... and no timestamps were persisted, so the window is re-gathered on retry
+    save.assert_not_called()
+    assert collector.last_gathered_entries == {}
+    # the invocation-owned staging directory and tarballs are removed ...
+    assert not (dest / 'stage').exists()
+    assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+    # ... but caller-provided dest, its files and pre-existing tarballs survive
+    assert dest.exists()
+    assert caller_file.read_text() == 'keep me'
+    assert caller_tarball.read_text() == 'keep me too'
+
+
+def test_retry_into_same_dest_after_archive_failure_gather_succeeds(collector, mocker, tmp_path):
+    upload = _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+    _fail_first_archive(mocker)
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    caller_file = dest / 'caller-notes.txt'
+    caller_file.write_text('keep me')
+    caller_csv = dest / 'caller.csv'
+    caller_csv.write_text('not,ours')
+    caller_tarball = tmp_path / 'preexisting-bundle.tar.gz'
+    caller_tarball.write_text('keep me too')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=2)  # two one-day slices
+
+    # First attempt: the first slice fails to archive; no upload and no watermark.
+    with pytest.raises(RuntimeError, match='Failed to create analytics archive'):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    upload.assert_not_called()
+    save.assert_not_called()
+    assert collector.last_gathered_entries == {}
+
+    # Retry into the same dest: the missed window is shipped now.
+    tgz_files = collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert len(tgz_files) == 2
+    assert upload.call_count == 2
+    save.assert_called_once()
+    assert save.call_args[0][0]['csv_one_day_slicing_1'] == until
+    assert dest.exists()
+    assert caller_file.read_text() == 'keep me'
+    assert caller_csv.read_text() == 'not,ours'
+    assert caller_tarball.read_text() == 'keep me too'
+    assert not (dest / 'stage').exists()
+    assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+
+
+def test_sliced_gather_archive_failure_in_dry_run_does_not_abort(mocker, tmp_path):
+    lock_mock = mocker.patch('metrics_utility.base.collector.lock')
+    lock_mock.return_value.__enter__.return_value = True
+    upload = _mock_s3(mocker, None)
+    save = mocker.patch.object(AnalyticsCollector, '_save_last_gathered_entries')
+    dry_run = S3AnalyticsCollector(
+        collector_module=base.functional.collector_module4_slicing,
+        collection_type=AnalyticsCollector.DRY_RUN,
+    )
+    mocker.patch('metrics_utility.base.package.tarfile.open', side_effect=OSError('disk full'))
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=2)
+
+    # dry-run tolerates a failed archive: no exception, nothing shipped, no timestamps saved
+    dry_run.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    upload.assert_not_called()
+    save.assert_not_called()
 
 
 def test_sliced_gather_failure_on_later_slice_removes_all_invocation_owned_paths(collector, mocker, tmp_path):
