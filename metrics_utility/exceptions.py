@@ -29,6 +29,10 @@ class DateFormatError(MetricsException):
     """Raised when a date argument cannot be parsed into the expected format."""
 
 
+class FailedToSaveReport(MetricsException):
+    """Raised when the report cannot be saved to the configured destination."""
+
+
 class FailedToUploadPayload(MetricsException):
     """Raised when the HTTP upload of a tarball to the ingress API fails."""
 
