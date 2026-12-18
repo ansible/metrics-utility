@@ -3,14 +3,11 @@ from argparse import ArgumentParser
 import pytest
 
 from metrics_utility.exceptions import (
-    BadRequiredEnvVar,
+    BadParameter,
     BadShipTarget,
-    FailedToUploadPayload,
-    MetricsException,
-    MissingRequiredEnvVar,
-    UnparsableParameter,
 )
 from metrics_utility.management.commands.gather_automation_controller_billing_data import Command
+from metrics_utility.management_utility import ManagementUtility
 
 
 @pytest.fixture
@@ -56,30 +53,67 @@ def test_command_help(capsys):
     assert e.value.code == 0
 
 
-@pytest.mark.parametrize(
-    'exc',
-    [
-        BadShipTarget('bad'),
-        MissingRequiredEnvVar('missing'),
-        BadRequiredEnvVar('bad env'),
-        FailedToUploadPayload('fail'),
-        UnparsableParameter('unparsable'),
-    ],
-)
-def test_handle_known_exceptions(monkeypatch, command_instance, exc):
-    handle_env_validation = 'metrics_utility.management.commands.gather_automation_controller_billing_data.handle_env_validation'
-    monkeypatch.setattr(handle_env_validation, lambda x: None)
+def test_handle_ship_and_dry_run_conflict_raises_before_setup(monkeypatch, command_instance):
+    """Conflicting --ship/--dry-run must fail fast, before any env/collector setup happens."""
+    setup_calls = []
+    monkeypatch.setattr(
+        'metrics_utility.management.commands.gather_automation_controller_billing_data.handle_env_validation',
+        lambda x: setup_calls.append('handle_env_validation'),
+    )
+    monkeypatch.setattr(
+        'metrics_utility.management.commands.gather_automation_controller_billing_data.Collector',
+        lambda *a, **kw: setup_calls.append('Collector'),
+    )
+    monkeypatch.setattr(
+        Command,
+        '_handle_ship_target',
+        lambda self, ship_target: setup_calls.append('_handle_ship_target'),
+    )
 
-    with pytest.raises(MetricsException):
-        command_instance.handle()
+    with pytest.raises(BadParameter) as excinfo:
+        command_instance.handle(**{'ship': True, 'dry-run': True})
+
+    assert '--ship' in excinfo.value.name
+    assert '--dry-run' in excinfo.value.name
+    assert setup_calls == []
 
 
-def test_handle_unexpected_exception(monkeypatch, command_instance):
-    handle_env_validation = 'metrics_utility.management.commands.gather_automation_controller_billing_data.handle_env_validation'
-    monkeypatch.setattr(handle_env_validation, lambda x: None)
+def test_run_subcommand_metrics_exception_logs_error_and_exits(monkeypatch):
+    """A MetricsException from the command reaches the wrapper as a clean CLI error (exit 1)."""
+    errors = []
+    monkeypatch.setattr('metrics_utility.management_utility.logger.error', lambda msg: errors.append(msg))
 
-    with pytest.raises(MetricsException):
-        command_instance.handle()
+    argv = ['metrics-utility', 'gather_automation_controller_billing_data', '--ship', '--dry-run']
+    utility = ManagementUtility(argv)
+
+    with pytest.raises(SystemExit) as excinfo:
+        utility.run_subcommand('gather_automation_controller_billing_data', argv)
+
+    assert excinfo.value.code == 1
+    assert len(errors) == 1
+    assert '--ship' in errors[0]
+    assert '--dry-run' in errors[0]
+
+
+def test_run_subcommand_unexpected_exception_logs_and_exits(monkeypatch):
+    """A non-MetricsException from the command reaches the wrapper as a generic error (exit 1)."""
+    exceptions = []
+    monkeypatch.setattr('metrics_utility.management_utility.logger.exception', lambda msg: exceptions.append(msg))
+
+    class FakeCommand:
+        def run_from_argv(self, argv):
+            raise RuntimeError('boom')
+
+    monkeypatch.setattr(ManagementUtility, 'fetch_command', lambda self, subcommand: FakeCommand())
+
+    argv = ['metrics-utility', 'gather_automation_controller_billing_data']
+    utility = ManagementUtility(argv)
+
+    with pytest.raises(SystemExit) as excinfo:
+        utility.run_subcommand('gather_automation_controller_billing_data', argv)
+
+    assert excinfo.value.code == 1
+    assert len(exceptions) == 1
 
 
 def test_handle_ship_target_crc(monkeypatch, command_instance):
