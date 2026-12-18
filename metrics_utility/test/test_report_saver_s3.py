@@ -174,6 +174,9 @@ class _FakeS3Handler(BaseHTTPRequestHandler):
     # key -> local Path, populated by the test before serving
     objects = {}
 
+    # Keys of all PUT requests received (uploads rejected with AccessDenied), populated while serving
+    put_keys = []
+
     LIST_TEMPLATE = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
@@ -221,6 +224,9 @@ class _FakeS3Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         if length:
             self.rfile.read(length)
+        path, _, _query = self.path.partition('?')
+        key = unquote(path.split('/', 2)[2]) if path.startswith(f'/{self.BUCKET}/') else ''
+        type(self).put_keys.append(key)
         self._respond(403, self.ERROR_BODY)
 
     def _respond_list(self, prefix):
@@ -252,6 +258,7 @@ def test_build_report_s3_upload_failure_exits_nonzero_without_sent(tmp_path):
     _FakeS3Handler.objects = {
         f'{_FakeS3Handler.SHIP_PREFIX}/data/{path.relative_to(data_root).as_posix()}': path for path in data_root.rglob('*') if path.is_file()
     }
+    _FakeS3Handler.put_keys = []
 
     server = HTTPServer(('127.0.0.1', 0), _FakeS3Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -287,7 +294,13 @@ def test_build_report_s3_upload_failure_exits_nonzero_without_sent(tmp_path):
         thread.join()
         server.server_close()
 
+    expected_report_key = f'{_FakeS3Handler.SHIP_PREFIX}/reports/2024/04/{snapshot_env["METRICS_UTILITY_REPORT_TYPE"]}-2024-04.xlsx'
+
     assert result.returncode != 0
+    # The upload itself must have been attempted against the exact workbook object key,
+    # so an early failure before the PUT cannot make this test pass.
+    assert _FakeS3Handler.put_keys
+    assert expected_report_key in _FakeS3Handler.put_keys
     output = result.stdout + result.stderr
     assert 'Report sent into S3 bucket' not in output
     assert 'test-secret-key' not in output
