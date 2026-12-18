@@ -13,7 +13,7 @@ from openpyxl.utils.dataframe import dataframe_to_rows
 from metrics_utility.automation_controller_billing.dataframe_engine.base import merge_sets
 from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_content_usage import DataframeContentUsage
 from metrics_utility.automation_controller_billing.helpers import merge_arrays, merge_json_sets
-from metrics_utility.automation_controller_billing.report.definition import Alignment, Font
+from metrics_utility.automation_controller_billing.report.definition import Alignment, Border, Font, Side
 from metrics_utility.metric_utils import INDIRECT
 
 
@@ -248,6 +248,37 @@ class Base:
         """
         for key, value in widths.items():
             ws.column_dimensions[key].width = value
+
+    def _build_sku_description(self, current_row, ws):
+        # Insert the header
+        row_counter = 0
+        for header_row in self.config['sku_description']:
+            header_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX, bold=True)
+            header_border = Border(
+                left=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
+                right=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
+                top=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
+                bottom=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
+            )
+            value_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX)
+            for col_counter, col_value in enumerate(header_row, start=1):
+                cell = ws.cell(row=current_row + row_counter, column=col_counter)
+                cell.value = col_value
+
+                if row_counter == 0:
+                    # header
+                    cell.font = header_font
+                    cell.border = header_border
+                else:
+                    # row
+                    cell.font = value_font
+
+            row_counter += 1
+        current_row = current_row + row_counter
+        # make extra 1 row space
+        current_row += 1
+
+        return current_row
 
     def _fix_event_host_names(self, mapping_dataframe, destination_dataframe):
         """Remap host names in *destination_dataframe* using *mapping_dataframe* and recompute composite IDs.
@@ -707,7 +738,7 @@ class Base:
 
         return current_row + row_counter
 
-    def _build_data_section_usage_by_roles(self, current_row, ws, dataframe):
+    def _build_data_section_usage_by_grouped(self, current_row, ws, dataframe, group_column, display_label):
         header_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX, bold=True)
         value_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX)
 
@@ -719,13 +750,13 @@ class Base:
             'duration': ('duration', 'sum'),
         }
 
-        ccsp_report_dataframe = dataframe.groupby(['role_name'], dropna=False).agg(**agg_dict)
+        ccsp_report_dataframe = dataframe.groupby([group_column], dropna=False).agg(**agg_dict)
 
         # Rename the columns based on the template
         ccsp_report_dataframe = ccsp_report_dataframe.reset_index()
 
         rename_columns = {
-            'role_name': 'Role name',
+            group_column: display_label,
             'host_runs_unique': self.HOST_RUNS_UNIQUE,
             'host_runs': self.HOST_RUNS,
             'task_runs': self.NUM_OF_TASKS_OR_RUNS,
@@ -740,7 +771,6 @@ class Base:
             for c_idx, value in enumerate(row, 1):
                 cell = ws.cell(row=r_idx, column=c_idx)
                 cell.value = value
-                # cell.border = dotted_border
 
                 if row_counter == 0:
                     # set header style
@@ -754,50 +784,9 @@ class Base:
             row_counter += 1
 
         return current_row + row_counter
+
+    def _build_data_section_usage_by_roles(self, current_row, ws, dataframe):
+        return self._build_data_section_usage_by_grouped(current_row, ws, dataframe, 'role_name', 'Role name')
 
     def _build_data_section_usage_by_modules(self, current_row, ws, dataframe):
-        header_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX, bold=True)
-        value_font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX)
-
-        # Take the content explorer dataframe and extract specific group by
-        agg_dict = {
-            'host_runs_unique': ('host_name', 'nunique'),
-            'host_runs': ('host_composite_id', 'nunique'),
-            'task_runs': ('task_runs', 'sum'),
-            'duration': ('duration', 'sum'),
-        }
-
-        ccsp_report_dataframe = dataframe.groupby(['module_name'], dropna=False).agg(**agg_dict)
-
-        # Rename the columns based on the template
-        ccsp_report_dataframe = ccsp_report_dataframe.reset_index()
-
-        rename_columns = {
-            'module_name': 'Module name',
-            'host_runs_unique': self.HOST_RUNS_UNIQUE,
-            'host_runs': self.HOST_RUNS,
-            'task_runs': self.NUM_OF_TASKS_OR_RUNS,
-            'duration': self.DURATION,
-        }
-
-        ccsp_report_dataframe = ccsp_report_dataframe.rename(columns=rename_columns)
-
-        row_counter = 0
-        rows = dataframe_to_rows(ccsp_report_dataframe, index=False)
-        for r_idx, row in enumerate(rows, current_row):
-            for c_idx, value in enumerate(row, 1):
-                cell = ws.cell(row=r_idx, column=c_idx)
-                cell.value = value
-
-                if row_counter == 0:
-                    # set header style
-                    cell.font = header_font
-                    rd = ws.row_dimensions[r_idx]
-                    rd.height = 25
-                else:
-                    # set value style
-                    cell.font = value_font
-
-            row_counter += 1
-
-        return current_row + row_counter
+        return self._build_data_section_usage_by_grouped(current_row, ws, dataframe, 'module_name', 'Module name')

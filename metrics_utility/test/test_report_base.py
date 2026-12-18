@@ -1462,3 +1462,169 @@ def test_ccspv2_maps_events_using_unfiltered_organizations(monkeypatch):
     monkeypatch.setattr(report, '_add_event_sheets', add_event_sheets)
     report.build_definition()
     assert mapped == ['mapped-host2']
+
+
+# ---------------------------------------------------------------------------
+# CCSPv2 report: missing optional data_collection_status data
+# ---------------------------------------------------------------------------
+
+
+def _realistic_jhs_df():
+    """Rows resembling a real job_host_summary extract (direct + indirect)."""
+    direct = pd.DataFrame(
+        {
+            'host_name': ['web-01.example.com', 'web-02.example.com', 'web-01.example.com'],
+            'organization_name': ['Alpha', 'Alpha', 'Alpha'],
+            'managed_node_type': [0, 0, 0],  # DIRECT
+            'task_runs': [12, 7, 5],
+            'first_automation': pd.to_datetime(['2025-06-01 08:00:00', '2025-06-03 09:30:00', '2025-06-10 07:15:00']),
+            'last_automation': pd.to_datetime(['2025-06-02 18:45:00', '2025-06-04 20:00:00', '2025-06-11 06:30:00']),
+            'job_remote_id': [101, 102, 103],
+            'install_uuid': ['uuid-install-1', 'uuid-install-1', 'uuid-install-1'],
+            'original_host_name': ['web-01.example.com', 'web-02.example.com', 'web-01.example.com'],
+            'job_template_name': ['deploy web', 'deploy web', 'patch web'],
+            'job_created': pd.to_datetime(['2025-06-01 08:00:00', '2025-06-03 09:30:00', '2025-06-10 07:15:00']),
+            'managed_node_types_set': [['direct'], ['direct'], ['direct']],
+            'events': [['ansible.builtin.copy'], ['ansible.builtin.yum'], ['ansible.builtin.service']],
+            'canonical_facts': [{'ansible_host': ['web-01.example.com']}] * 3,
+            'facts': [{'ansible_distribution': ['RedHat']}] * 3,
+        }
+    )
+    indirect = pd.DataFrame(
+        {
+            'host_name': ['switch-1.example.com'],
+            'organization_name': ['Beta'],
+            'managed_node_type': [1],  # INDIRECT
+            'task_runs': [3],
+            'first_automation': pd.to_datetime(['2025-06-05 11:00:00']),
+            'last_automation': pd.to_datetime(['2025-06-05 11:30:00']),
+            'job_remote_id': [201],
+            'install_uuid': ['uuid-install-2'],
+            'original_host_name': ['switch-1.example.com'],
+            'job_template_name': ['audit switches'],
+            'job_created': pd.to_datetime(['2025-06-05 11:00:00']),
+            'managed_node_types_set': [['indirect']],
+            'events': [['cisco.ios.ios_facts']],
+            'canonical_facts': [{'ansible_host': ['switch-1.example.com'], 'ansible_network_os': ['ios']}],
+            'facts': [{'ansible_device_type': ['switch']}],
+        }
+    )
+    return pd.concat([direct, indirect], ignore_index=True)
+
+
+def _ccspv2_status_extra_params(optional_sheets):
+    params = _ccspv2_extra_params(optional_sheets)
+    params['month_since'] = pd.Timestamp('2025-06-01')
+    params['month_until'] = pd.Timestamp('2025-07-01')
+    return params
+
+
+def _ccspv2_missing_status_dataframes(status_dataframe):
+    return {
+        'job_host_summary': _realistic_jhs_df(),
+        'main_jobevent': None,
+        'main_host': pd.DataFrame(),
+        'data_collection_status': status_dataframe,
+    }
+
+
+def _sheet_text(ws):
+    values = []
+    for row in ws.iter_rows(values_only=True):
+        values.extend(str(value) for value in row if value is not None)
+    return '\n'.join(values)
+
+
+class TestCCSPv2MissingStatusData:
+    """The optional data_collection_status data is missing (valid JHS, no status).
+
+    The status sheet must show an explicit unavailable notice, not an empty
+    gaps table that reads as 'no gaps'; all other sheets must be unaffected.
+    """
+
+    SHEETS = ['ccsp_summary', 'jobs', 'managed_nodes', 'indirectly_managed_nodes', 'usage_by_organizations', 'data_collection_status']
+
+    def test_missing_status_shows_unavailable_notice(self):
+        from metrics_utility.automation_controller_billing.report.report_ccsp_v2 import ReportCCSPv2
+
+        dataframes = _ccspv2_missing_status_dataframes(None)
+        report = ReportCCSPv2(dataframes, _ccspv2_status_extra_params(self.SHEETS))
+        wb = report.build_spreadsheet()
+
+        assert 'Data collection status' in wb.sheetnames
+        status_ws = wb['Data collection status']
+        notice = status_ws.cell(row=1, column=1).value
+        assert notice is not None
+        assert notice.startswith('Data collection status unavailable')
+        assert 'data_collection_status.csv' in notice
+        # No misleading gaps table may be rendered
+        assert 'Missing from' not in _sheet_text(status_ws)
+        assert 'CSV filename' not in _sheet_text(status_ws)
+
+    def test_empty_status_shows_unavailable_notice(self):
+        from metrics_utility.automation_controller_billing.report.report_ccsp_v2 import ReportCCSPv2
+
+        dataframes = _ccspv2_missing_status_dataframes(pd.DataFrame())
+        report = ReportCCSPv2(dataframes, _ccspv2_status_extra_params(self.SHEETS))
+        wb = report.build_spreadsheet()
+
+        status_ws = wb['Data collection status']
+        assert status_ws.cell(row=1, column=1).value.startswith('Data collection status unavailable')
+        assert 'Missing from' not in _sheet_text(status_ws)
+
+    def test_other_sheets_unaffected_by_missing_status(self):
+        from metrics_utility.automation_controller_billing.report.report_ccsp_v2 import ReportCCSPv2
+
+        dataframes = _ccspv2_missing_status_dataframes(None)
+        report = ReportCCSPv2(dataframes, _ccspv2_status_extra_params(self.SHEETS))
+        wb = report.build_spreadsheet()
+
+        assert wb.sheetnames == [
+            'Usage Reporting',
+            'Jobs',
+            'Managed nodes',
+            'Indirectly Managed nodes',
+            'Usage by organizations',
+            'Data collection status',
+        ]
+
+        usage_text = _sheet_text(wb['Usage Reporting'])
+        assert 'Customer A' in usage_text
+        assert '2' in usage_text  # quantity consumed: 2 unique direct hosts
+
+        jobs_text = _sheet_text(wb['Jobs'])
+        assert 'deploy web' in jobs_text
+        assert 'patch web' in jobs_text
+
+        managed_nodes_text = _sheet_text(wb['Managed nodes'])
+        assert 'web-01.example.com' in managed_nodes_text
+        assert 'web-02.example.com' in managed_nodes_text
+        assert 'switch-1.example.com' not in managed_nodes_text
+
+        indirect_text = _sheet_text(wb['Indirectly Managed nodes'])
+        assert 'switch-1.example.com' in indirect_text
+
+        org_text = _sheet_text(wb['Usage by organizations'])
+        assert 'Alpha' in org_text
+        assert 'Beta' in org_text
+
+    def test_status_sheet_with_data_still_renders_tables(self):
+        from metrics_utility.automation_controller_billing.report.report_ccsp_v2 import ReportCCSPv2
+
+        status = pd.DataFrame(
+            {
+                'collection_start_timestamp': pd.to_datetime(['2025-06-15 10:00:00']),
+                'since': pd.to_datetime(['2025-06-01 00:00:00']),
+                'until': pd.to_datetime(['2025-07-01 00:00:00']),
+                'file_name': ['job_host_summary.csv'],
+                'status': ['ok'],
+                'elapsed': [12],
+            }
+        )
+        dataframes = _ccspv2_missing_status_dataframes(status)
+        report = ReportCCSPv2(dataframes, _ccspv2_status_extra_params(self.SHEETS))
+        wb = report.build_spreadsheet()
+
+        status_text = _sheet_text(wb['Data collection status'])
+        assert 'Data collection status unavailable' not in status_text
+        assert 'CSV filename' in status_text

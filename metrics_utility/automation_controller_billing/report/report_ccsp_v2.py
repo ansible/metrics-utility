@@ -203,9 +203,14 @@ class ReportCCSPv2(Base):
         if 'data_collection_status' in self.optional_report_sheets():
             status_dataframe = self.dataframes['data_collection_status']
             ws = self.add_sheet('Data collection status', sheet_index, self.config['status_column_widths'])
-            current_row = self._build_data_section_collection_missing(1, ws, status_dataframe)
-            current_row += 1  # gap
-            self._build_data_section_collection_status(current_row, ws, status_dataframe)
+            if status_dataframe is None or status_dataframe.empty:
+                # Optional status data missing: say so explicitly instead of
+                # rendering gaps/status tables with no rows ('no gaps').
+                self._build_data_section_collection_status_unavailable(1, ws)
+            else:
+                current_row = self._build_data_section_collection_missing(1, ws, status_dataframe)
+                current_row += 1  # gap
+                self._build_data_section_collection_status(current_row, ws, status_dataframe)
             del status_dataframe
         del self.dataframes['data_collection_status']
 
@@ -285,6 +290,16 @@ class ReportCCSPv2(Base):
             until = self.extra_params['month_until'].replace(tzinfo=None)
 
         return since, until
+
+    def _build_data_section_collection_status_unavailable(self, current_row, ws):
+        """Write an explicit notice when the optional data_collection_status data is unavailable."""
+        cell = ws.cell(row=current_row, column=1)
+        cell.value = (
+            'Data collection status unavailable: no data_collection_status.csv was found in the selected data; '
+            'collection coverage gaps cannot be determined.'
+        )
+        cell.font = Font(name=self.FONT, size=10, color=self.BLACK_COLOR_HEX)
+        return current_row + 1
 
     def _build_data_section_collection_missing(self, current_row, ws, df):
         """builds a table showing any gaps not covered by any since-until collection interval"""
@@ -642,37 +657,6 @@ class ReportCCSPv2(Base):
                 cell.value = header_row['value']
             cell.font = header_value_font
             current_row += 1
-
-        return current_row
-
-    def _build_sku_description(self, current_row, ws):
-        # Insert the header
-        row_counter = 0
-        for header_row in self.config['sku_description']:
-            header_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX, bold=True)
-            header_border = Border(
-                left=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                right=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                top=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-                bottom=Side(border_style='thin', color=self.BLACK_COLOR_HEX),
-            )
-            value_font = Font(name=self.FONT, size=11, color=self.BLACK_COLOR_HEX)
-            for col_counter, col_value in enumerate(header_row, start=1):
-                cell = ws.cell(row=current_row + row_counter, column=col_counter)
-                cell.value = col_value
-
-                if row_counter == 0:
-                    # header
-                    cell.font = header_font
-                    cell.border = header_border
-                else:
-                    # row
-                    cell.font = value_font
-
-            row_counter += 1
-        current_row = current_row + row_counter
-        # make extra 1 row space
-        current_row += 1
 
         return current_row
 
