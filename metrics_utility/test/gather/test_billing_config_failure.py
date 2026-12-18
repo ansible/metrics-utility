@@ -161,6 +161,28 @@ class TestFailingConfigCollector:
         assert not os.path.exists(created[0])
 
 
+class TestCleanupFailedGather:
+    """An abort before staging exists must leave nothing behind and never raise."""
+
+    def test_cleanup_is_noop_when_temp_dir_was_never_created(self, unit_collector):
+        unit_collector.tmp_dir = None
+        with patch('metrics_utility.automation_controller_billing.collector.shutil.rmtree') as rmtree:
+            unit_collector._cleanup_failed_gather(None)
+        rmtree.assert_not_called()
+
+    def test_cleanup_leaves_caller_dest_alone_when_staging_was_never_created(self, unit_collector, tmp_path):
+        dest = tmp_path / 'gather'
+        dest.mkdir()
+        sentinel = dest / 'sentinel.txt'
+        sentinel.write_text('keep me')
+
+        unit_collector.gather_dir = None
+        with patch('metrics_utility.automation_controller_billing.collector.shutil.rmtree') as rmtree:
+            unit_collector._cleanup_failed_gather(str(dest))
+        rmtree.assert_not_called()
+        assert sentinel.read_text() == 'keep me'
+
+
 class TestUnusableConfigPayload:
     # super()._gather_config() re-runs the collector, so stub it to preserve the staged state
     def test_undecodable_payload_returns_false_without_logging_raw_data(self, unit_collector, caplog):
