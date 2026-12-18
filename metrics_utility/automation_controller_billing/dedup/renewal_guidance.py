@@ -87,18 +87,17 @@ class DedupRenewal(BaseDedupRenewal):
         # and avoids putting NaN/pd.NA into the per-group value sets.
         key_is_null = {key: self.dataframe[key].isna().to_numpy() for key in self.DUPLICATE_KEYS}
 
-        index_labels = self.dataframe.index.tolist()
-        index_values = self.dataframe['index'].to_numpy()
         may_have_duplicate_rows = not self.dataframe['index'].is_unique
+
+        # Track processed rows by iloc position, matching iloc slicing; caller index labels / saved 'index' may diverge (#723).
+        processed_positions = set()
 
         iterations = int(self.extra_params['report_renewal_guidance_dedup_iterations'])
 
         deduped_list = []
-        processed_dupes_index = set()
 
-        for position in range(len(index_labels)):
-            # Skip if index is in existing dupes_index
-            if index_labels[position] in processed_dupes_index:
+        for position in range(len(self.dataframe)):
+            if position in processed_positions:
                 continue
 
             # Start with hostname matches (null hostnames never match, as before)
@@ -138,7 +137,7 @@ class DedupRenewal(BaseDedupRenewal):
             if iterations > 0 and may_have_duplicate_rows:
                 dupes = dupes.drop_duplicates()
 
-            processed_dupes_index.update(index_values[positions])
+            processed_positions.update(positions)
             latest_hostname = self._get_latest_hostname(dupes)
             deduped_list.append(self._build_deduped_record(dupes, latest_hostname))
 
@@ -178,17 +177,18 @@ class DedupRenewalHostname(BaseDedupRenewal):
 
         normalized_positions = self._value_positions(self.dataframe['normalized_hostname'])
         normalized_values = self.dataframe['normalized_hostname'].to_numpy()
-        index_labels = self.dataframe.index.tolist()
+        # Positional tracking as in DedupRenewal.run (#723).
+        processed_positions = set()
 
         deduped_list = []
-        processed_dupes_index = set()
 
-        for position in range(len(index_labels)):
-            if index_labels[position] in processed_dupes_index:
+        for position in range(len(self.dataframe)):
+            if position in processed_positions:
                 continue
 
-            dupes = self.dataframe.iloc[normalized_positions.get(normalized_values[position], [])]
-            processed_dupes_index.update(dupes['index'])
+            positions = normalized_positions.get(normalized_values[position], [])
+            processed_positions.update(positions)
+            dupes = self.dataframe.iloc[positions]
 
             latest_hostname = self._get_latest_hostname(dupes)
             deduped_list.append(self._build_deduped_record(dupes, latest_hostname))
