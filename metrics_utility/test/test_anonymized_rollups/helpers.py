@@ -44,6 +44,31 @@ from metrics_utility.logger import logger
 OUT_BATCHES_DIR = './out/batches'
 
 
+def create_csv_file(data_list, csv_path):
+    """
+    Create a CSV file from a list of dictionaries.
+
+    Args:
+        data_list: List of dictionaries to convert to CSV
+        csv_path: Path where to save the CSV file
+
+    Returns:
+        The path to the created CSV file, or None if data_list is empty
+    """
+    # Create directory if it doesn't exist
+    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+
+    # Skip creating CSV for empty data
+    if not data_list:
+        return None
+
+    # Convert list of dicts to DataFrame then to CSV
+    df = pd.DataFrame(data_list)
+    df.to_csv(csv_path, index=False, encoding='utf-8')
+
+    return csv_path
+
+
 # loads data from a list of dataframes
 # then filter_function is applied to the dataframe
 # all result dataframes are concatenated into one dataframe
