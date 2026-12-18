@@ -1,3 +1,8 @@
+import datetime
+import io
+import pathlib
+import tarfile
+
 import pytest
 
 from metrics_utility.base import Collector, Package
@@ -37,3 +42,115 @@ def test_certificate_shipping_does_not_require_s3_settings(package, mocker):
     mocker.patch.object(package, 'shipping_auth_mode', return_value=Package.SHIPPING_AUTH_CERTIFICATES)
 
     assert package.is_shipping_configured() is True
+
+
+GATHER_UNTIL = datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
+
+
+class _FakeCollection:
+    """Minimal collection stub for make_tgz; writes one tar member."""
+
+    def __init__(self, key):
+        self.key = key
+        self.version = '1.0'
+        self.filename = f'{key}.json'
+        self.since = None
+        self.until = None
+        self.gathering_started_at = GATHER_UNTIL
+        self.gathering_finished_at = GATHER_UNTIL
+        self.gathering_successful = True
+
+    def is_empty(self):
+        return False
+
+    def add_to_tar(self, tar):
+        buf = b'data'
+        info = tarfile.TarInfo(f'./{self.filename}')
+        info.size = len(buf)
+        info.mtime = 0
+        tar.addfile(info, io.BytesIO(buf))
+
+    def data_size(self):
+        return 4
+
+    def cleanup(self):
+        pass
+
+
+def _make_tgz_package(tmp_path, collections):
+    collector = Collector()
+    inv_root = tmp_path / 'inv'
+    inv_root.mkdir()
+    stage = inv_root / 'stage'
+    stage.mkdir()
+    collector.tmp_dir = inv_root  # tarballs are written to tmp_path (tmp_dir.parent)
+    collector.gather_dir = stage
+    collector.gather_since = None
+    collector.gather_until = GATHER_UNTIL
+    collector.last_gather = None
+    collector.last_gathered_entries = {}
+    collector.last_gathered_entry_for = lambda key: None
+    collector.collections = {'config': None}
+    package = Package(collector)
+    package.collections = collections
+    return package
+
+
+def test_make_tgz_names_archive_after_last_collection(tmp_path):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('first'), _FakeCollection('last')])
+
+    assert package.make_tgz() is True
+
+    result = pathlib.Path(package.tar_path)
+    assert result == tmp_path / f'{package._tarname_base()}-0-last.tar.gz'
+    assert not list(tmp_path.glob('*-unknown.tar.gz'))
+    with tarfile.open(result, 'r:gz') as tar:
+        assert './last.json' in tar.getnames()
+
+
+def test_make_tgz_falls_back_to_unknown_basename_without_collections(tmp_path):
+    package = _make_tgz_package(tmp_path, [])
+
+    assert package.make_tgz() is True
+
+    assert pathlib.Path(package.tar_path) == tmp_path / f'{package._tarname_base()}-0-unknown.tar.gz'
+
+
+def test_make_tgz_retries_next_index_on_exact_name_collision(tmp_path):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')])
+    base = package._tarname_base()
+    # Gap in indices: len(glob) == 2 derives an index that collides with the -2 sentinel.
+    gap_sentinel = tmp_path / f'{base}-0-rollup.tar.gz'
+    sentinel = tmp_path / f'{base}-2-rollup.tar.gz'
+    gap_sentinel.write_bytes(b'sentinel-0')
+    sentinel.write_bytes(b'sentinel-2')
+
+    assert package.make_tgz() is True
+
+    assert pathlib.Path(package.tar_path) == tmp_path / f'{base}-3-rollup.tar.gz'
+    assert sentinel.read_bytes() == b'sentinel-2'
+    assert gap_sentinel.read_bytes() == b'sentinel-0'
+
+
+def test_make_tgz_on_construction_error_removes_only_invocation_owned_archive(tmp_path, monkeypatch):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')])
+    base = package._tarname_base()
+    gap_sentinel = tmp_path / f'{base}-0-rollup.tar.gz'
+    sentinel = tmp_path / f'{base}-2-rollup.tar.gz'
+    gap_sentinel.write_bytes(b'sentinel-0')
+    sentinel.write_bytes(b'sentinel-2')
+
+    def fail_construction(tar):
+        raise RuntimeError('disk full')
+
+    monkeypatch.setattr(package, '_manifest_to_tar', fail_construction)
+
+    assert package.make_tgz() is False
+
+    # the exclusive-create retry landed on the next index; its partial archive is
+    # invocation-owned and must be removed, while the pre-existing sentinels survive
+    assert not (tmp_path / f'{base}-3-rollup.tar.gz').exists()
+    assert sentinel.read_bytes() == b'sentinel-2'
+    assert gap_sentinel.read_bytes() == b'sentinel-0'
+    assert package.tar_path is None
+    assert not list(tmp_path.glob(f'{base}-*-unknown.tar.gz'))

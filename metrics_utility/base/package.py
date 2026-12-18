@@ -138,36 +138,53 @@ class Package:
 
     def make_tgz(self):
         target = self.collector.tmp_dir.parent
+        # Name the archive after the last collection up front ('unknown' when there is
+        # none) instead of writing an '-unknown' placeholder and renaming afterwards.
         try:
             tarname_base = self._tarname_base()
+            key = self.collections[-1].key if self.collections else 'unknown'
             path = pathlib.Path(target)
             index = len(list(path.glob(f'{tarname_base}-*.*')))
-            tarname = f'{tarname_base}-{index}-unknown.tar.gz'
-
-            with tarfile.open(target.joinpath(tarname), 'w:gz') as f:
-                for collection in self.collections:
-                    self._collection_to_tar(f, collection)
-
-                self._config_to_tar(f)
-
-                self._data_collection_status_to_tar(f)
-
-                self._manifest_to_tar(f)
-
-                self.tar_path = f.name
-
-            try:
-                orig_path = self.tar_path
-                new_path = orig_path.replace('-unknown.', f'-{collection.key}.')
-                os.rename(orig_path, new_path)
-                self.tar_path = new_path
-            except Exception as e:
-                logger.error(f'Failed to identify collection type: {e}')
-
-            return True
         except Exception as e:
             logger.exception(f'Failed to write analytics archive file: {e}')
             return False
+        while True:
+            tarname = f'{tarname_base}-{index}-{key}.tar.gz'
+            tarpath = target.joinpath(tarname)
+            try:
+                tar = tarfile.open(tarpath, 'x:gz')
+            except FileExistsError:
+                # An archive with the derived name already exists (e.g. index gaps); try the next index.
+                index += 1
+                continue
+            except Exception as e:
+                logger.exception(f'Failed to write analytics archive file: {e}')
+                return False
+
+            try:
+                with tar:
+                    for collection in self.collections:
+                        self._collection_to_tar(tar, collection)
+
+                    self._config_to_tar(tar)
+
+                    self._data_collection_status_to_tar(tar)
+
+                    self._manifest_to_tar(tar)
+
+                    self.tar_path = tar.name
+
+                return True
+            except Exception as e:
+                logger.exception(f'Failed to write analytics archive file: {e}')
+                self.tar_path = None
+                # tarpath was created exclusively by this invocation, so the incomplete
+                # archive is invocation-owned and safe to remove.
+                try:
+                    tarpath.unlink()
+                except OSError as cleanup_error:
+                    logger.error(f'Failed to remove incomplete analytics archive {tarpath}: {cleanup_error}')
+                return False
 
     def ship(self):
         """

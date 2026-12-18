@@ -7,6 +7,8 @@ skip the already-gathered window on the next run).
 """
 
 import datetime
+import pathlib
+import tempfile
 
 from unittest.mock import ANY
 
@@ -96,6 +98,255 @@ def test_ship_not_configured_returns_false_without_upload(package, mocker):
     assert package.ship() is False
     assert package.shipping_successful is False
     upload.assert_not_called()
+
+
+def test_sliced_gather_failure_removes_invocation_owned_paths_keeps_caller_files(collector, mocker, tmp_path):
+    _mock_s3(mocker, False)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    caller_file = dest / 'caller-notes.txt'
+    caller_file.write_text('keep me')
+    caller_tarball = tmp_path / 'preexisting-bundle.tar.gz'
+    caller_tarball.write_text('keep me too')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    with pytest.raises(FailedToUploadPayload):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    # the invocation-owned staging directory (and the CSVs inside it) is removed ...
+    assert not (dest / 'stage').exists()
+    # ... the caller-provided dest itself and its unrelated files survive ...
+    assert dest.exists()
+    assert caller_file.read_text() == 'keep me'
+    # ... and pre-existing tarballs next to dest survive
+    assert caller_tarball.read_text() == 'keep me too'
+    # ... but tarballs created by this invocation do not linger
+    assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+    # ... and timestamps were not persisted
+    save.assert_not_called()
+    assert collector.last_gathered_entries == {}
+
+
+def test_retry_into_same_dest_after_failure_gather_succeeds(collector, mocker, tmp_path):
+    upload = mocker.patch(
+        'metrics_utility.automation_controller_billing.package.package_s3.S3Handler.upload_file',
+        side_effect=[False, None, None, None],
+    )
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    caller_file = dest / 'caller-notes.txt'
+    caller_file.write_text('keep me')
+    caller_csv = dest / 'caller.csv'
+    caller_csv.write_text('not,ours')
+    caller_tarball = tmp_path / 'preexisting-bundle.tar.gz'
+    caller_tarball.write_text('keep me too')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    # First attempt: the first slice fails to upload; no watermark is persisted.
+    with pytest.raises(FailedToUploadPayload):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert upload.call_count == 1
+    save.assert_not_called()
+    assert collector.last_gathered_entries == {}
+
+    # Retry into the same dest: staging from the failed run is gone, so mkdir succeeds.
+    tgz_files = collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert len(tgz_files) == 3
+    assert upload.call_count == 4
+    save.assert_called_once()
+    assert save.call_args[0][0]['csv_one_day_slicing_1'] == until
+    # caller-provided dest, files and pre-existing tarball survive a successful gather too
+    assert dest.exists()
+    assert caller_file.read_text() == 'keep me'
+    assert caller_csv.read_text() == 'not,ours'
+    assert caller_tarball.read_text() == 'keep me too'
+    assert not (dest / 'stage').exists()
+    assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+
+
+def test_sliced_gather_failure_on_later_slice_removes_all_invocation_owned_paths(collector, mocker, tmp_path):
+    upload = mocker.patch(
+        'metrics_utility.automation_controller_billing.package.package_s3.S3Handler.upload_file',
+        side_effect=[None, False, None],
+    )
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    caller_file = dest / 'caller-notes.txt'
+    caller_file.write_text('keep me')
+    caller_tarball = tmp_path / 'preexisting-bundle.tar.gz'
+    caller_tarball.write_text('keep me too')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    with pytest.raises(FailedToUploadPayload):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert upload.call_count == 2
+    # nothing invocation-owned survives, even though an earlier slice shipped successfully
+    assert not (dest / 'stage').exists()
+    assert list(tmp_path.glob('*.tar.gz')) == [caller_tarball]
+    assert caller_file.read_text() == 'keep me'
+    save.assert_not_called()
+
+
+def test_sliced_gather_failure_on_missing_preexisting_stage_keeps_it(collector, mocker, tmp_path):
+    upload = _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+    preexisting_stage = dest / 'stage'
+    preexisting_stage.mkdir()
+    sentinel = preexisting_stage / 'not-ours.txt'
+    sentinel.write_text('keep me')
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    # Setup fails because ``stage`` already exists; the pre-existing path must not be removed.
+    with pytest.raises(FileExistsError):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    upload.assert_not_called()
+    save.assert_not_called()
+    assert sentinel.read_text() == 'keep me'
+    assert preexisting_stage.exists()
+
+
+def test_sliced_gather_failure_without_dest_removes_invocation_temp_root(collector, mocker, tmp_path):
+    _mock_s3(mocker, False)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    created = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def spy_mkdtemp(*args, **kwargs):
+        kwargs.setdefault('dir', tmp_path)
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    mocker.patch('metrics_utility.base.collector.tempfile.mkdtemp', side_effect=spy_mkdtemp)
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=1)
+
+    with pytest.raises(FailedToUploadPayload):
+        collector.gather(subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    # the invocation-owned temp root and its tarballs are removed
+    assert len(created) == 1
+    assert not pathlib.Path(created[0]).exists()
+    assert list(tmp_path.iterdir()) == []
+    save.assert_not_called()
+
+
+def test_sliced_gather_without_dest_removes_invocation_temp_root(collector, mocker, tmp_path):
+    _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    created = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def spy_mkdtemp(*args, **kwargs):
+        kwargs.setdefault('dir', tmp_path)
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    mocker.patch('metrics_utility.base.collector.tempfile.mkdtemp', side_effect=spy_mkdtemp)
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=1)
+
+    tgz_files = collector.gather(subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    # the invocation-owned temp root is gone and its tarball was shipped-mode deleted
+    assert len(created) == 1
+    assert not pathlib.Path(created[0]).exists()
+    assert tgz_files
+    assert list(tmp_path.iterdir()) == []
+    save.assert_called_once()
+
+
+def test_sliced_gather_falsy_dest_treated_as_invocation_temp_root(collector, mocker, tmp_path):
+    _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+
+    created = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def spy_mkdtemp(*args, **kwargs):
+        kwargs.setdefault('dir', tmp_path)
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    mocker.patch('metrics_utility.base.collector.tempfile.mkdtemp', side_effect=spy_mkdtemp)
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=1)
+
+    # an empty dest is falsy, so this gather owns the mkdtemp root it made
+    tgz_files = collector.gather(dest='', subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert len(created) == 1
+    assert not pathlib.Path(created[0]).exists()
+    assert tgz_files
+    assert list(tmp_path.iterdir()) == []
+    save.assert_called_once()
+
+
+def test_ship_failure_cleanup_error_is_logged_and_upload_exception_preserved(collector, mocker, tmp_path):
+    _mock_s3(mocker, False)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+    mocker.patch.object(collector, '_gather_cleanup', side_effect=OSError('boom'))
+    mock_logger = mocker.patch('metrics_utility.base.collector.logger')
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    with pytest.raises(FailedToUploadPayload):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    # the unexpected cleanup error was logged, not raised over the upload exception
+    assert any('boom' in str(call) for call in mock_logger.error.call_args_list)
+    save.assert_not_called()
+
+
+def test_sliced_gather_success_cleanup_oserror_propagates(collector, mocker, tmp_path):
+    upload = _mock_s3(mocker, None)
+    save = mocker.patch.object(collector, '_save_last_gathered_entries')
+    mocker.patch.object(collector, 'delete_tarballs', side_effect=OSError('boom'))
+
+    dest = tmp_path / 'gather'
+    dest.mkdir()
+
+    until = now().replace(hour=0, minute=0, second=0, microsecond=0)
+    since = until - timedelta(days=3)
+
+    # cleanup errors on the success path are surfaced, not silenced
+    with pytest.raises(OSError):
+        collector.gather(dest=str(dest), subset=['config', 'csv_one_day_slicing_1'], since=since, until=until)
+
+    assert upload.call_count == 3
+    save.assert_called_once()
 
 
 def test_sliced_gather_success_persists_timestamps(collector, mocker, tmp_path):
