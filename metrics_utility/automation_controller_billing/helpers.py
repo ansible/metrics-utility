@@ -17,29 +17,54 @@ from metrics_utility.logger import logger
 _SCALAR_TYPES = frozenset({str, int, float, bool})
 
 
-def get_last_entries_from_db() -> dict:
+def get_last_entries_from_db(strict=False) -> dict:
     """
-    Get AUTOMATION_ANALYTICS_LAST_ENTRIES directly from database.
+    Read AUTOMATION_ANALYTICS_LAST_ENTRIES directly from the database.
+
+    Args:
+        strict: Raise on any failure to read usable entries (query error,
+            existing row with an empty value, malformed JSON, non-dict
+            payload). A missing row still returns {} so callers can bootstrap
+            a fresh value. Non-strict (default) logs and returns {} on any
+            failure.
 
     Returns:
-        Optional[str]: JSON string from database, or None if not found or error occurs
+        Dict mapping collector keys to datetimes; {} when the row is missing
+        or, in non-strict mode, on any error.
     """
     try:
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT value
-                FROM conf_setting
-                WHERE key = 'AUTOMATION_ANALYTICS_LAST_ENTRIES'
-                LIMIT 1
-            """)
-            result = cursor.fetchone()
-
-            if result and result[0]:
-                json_in_json = json.loads(result[0])
-                return json.loads(json_in_json, object_hook=_datetime_hook)  # This is the JSON value
+        return _read_last_entries_from_db()
     except Exception as e:
+        if strict:
+            raise
         logger.error(f'Error getting AUTOMATION_ANALYTICS_LAST_ENTRIES from database: {e}')
-    return {}
+        return {}
+
+
+def _read_last_entries_from_db() -> dict:
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT value
+            FROM conf_setting
+            WHERE key = 'AUTOMATION_ANALYTICS_LAST_ENTRIES'
+            LIMIT 1
+        """)
+        result = cursor.fetchone()
+
+    if result is None:
+        # Missing row: bootstrap with an empty dict.
+        return {}
+
+    if not result[0]:
+        raise ValueError('AUTOMATION_ANALYTICS_LAST_ENTRIES row exists but value is empty')
+
+    json_in_json = json.loads(result[0])
+    parsed = json.loads(json_in_json, object_hook=_datetime_hook)
+
+    if not isinstance(parsed, dict):
+        raise ValueError('AUTOMATION_ANALYTICS_LAST_ENTRIES is not a JSON object')
+
+    return parsed
 
 
 def parse_json_array(x):

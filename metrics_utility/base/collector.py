@@ -57,6 +57,8 @@ class Collector:
         self.gather_since = None
         self.gather_until = None
         self.last_gather = None
+        self._tmp_dir_created = False
+        self._gather_dir_created = False
 
     #
     # Class methods -----------------------------
@@ -294,9 +296,25 @@ class Collector:
         :param package: Package
         """
         if not package.processed:
-            package.make_tgz()
-            if self.ship:
-                package.ship()
+            made_tgz = package.make_tgz()
+            try:
+                if self.ship:
+                    if not made_tgz:
+                        # Archive creation failed; abort the gather so later slices
+                        # don't ship and timestamps are not persisted. The failure
+                        # was already logged by make_tgz().
+                        raise RuntimeError(f'Failed to create analytics archive for package: {package.collection_keys}')
+                    package.ship()
+            except Exception:
+                # Shipping or archive creation aborts the gather (e.g. FailedToUploadPayload,
+                # or a failed make_tgz); discard invocation-owned paths here so pipelines
+                # that do not wrap gather() (e.g. the billing override) also clean up. A
+                # cleanup failure is logged; the original exception propagates unchanged.
+                try:
+                    self._gather_cleanup()
+                except Exception as cleanup_error:
+                    logger.error(f'Failed to clean up after a failed gather: {cleanup_error}')
+                raise
             package.delete_collected_files()
             package.processed = True
 
@@ -308,15 +326,31 @@ class Collector:
         self._update_last_gathered_entries()
 
     def _gather_cleanup(self):
-        """Deleting temp files"""
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)  # clean up individual artifact files
+        """Deleting temp files
+
+        Only invocation-owned paths are removed: the whole temporary root when
+        this gather created one, otherwise just the ``stage`` directory it made
+        inside a caller-supplied ``dest``. A caller-supplied ``dest`` and
+        anything that pre-dates this gather are never removed. OSErrors are not
+        silenced: on the success path they propagate to the caller.
+        """
+        if self._tmp_dir_created and self.tmp_dir is not None:
+            if self.tmp_dir.exists():
+                shutil.rmtree(self.tmp_dir)  # clean up individual artifact files
+        elif self._gather_dir_created and self.gather_dir is not None:
+            if self.gather_dir.exists():
+                shutil.rmtree(self.gather_dir)
         if self.ship:
             self.delete_tarballs()
 
     def _init_tmp_dir(self, tmp_root_dir=None):
+        self._tmp_dir_created = not tmp_root_dir
         self.tmp_dir = pathlib.Path(tmp_root_dir or tempfile.mkdtemp(prefix='awx_analytics-'))
         self.gather_dir = self.tmp_dir.joinpath('stage')
+        self._gather_dir_created = False
+        # If a pre-existing ``stage`` makes this fail, it is not ours to remove; leave it untouched.
         self.gather_dir.mkdir(mode=0o700)
+        self._gather_dir_created = True
 
     @abstractmethod
     def _load_last_gathered_entries(self):
@@ -335,7 +369,7 @@ class Collector:
         # Locked key means that gathering wasn't successful at least once.
         # Full sync timestamp can't be updated (if present)
         for unsuccessful_key in last_gathered_updates['locked']:
-            last_gathered_updates.pop(f'{unsuccessful_key}_full', None)
+            last_gathered_updates['keys'].pop(f'{unsuccessful_key}_full', None)
 
         self.last_gathered_entries.update(last_gathered_updates['keys'])
 

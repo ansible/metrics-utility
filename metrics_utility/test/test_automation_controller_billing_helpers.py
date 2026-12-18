@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from django.db import DatabaseError
 
 from metrics_utility.automation_controller_billing.helpers import (
@@ -63,6 +65,58 @@ class TestGetLastEntriesFromDb:
         assert result == {}
         mock_logger.error.assert_called_once()
         assert 'Error getting AUTOMATION_ANALYTICS_LAST_ENTRIES from database' in str(mock_logger.error.call_args)
+
+
+class TestGetLastEntriesFromDbStrict:
+    """Strict mode: missing row bootstraps, unreadable row raises"""
+
+    @staticmethod
+    def _set_cursor_row(mock_connection, row):
+        mock_cursor = MagicMock()
+        mock_connection.cursor.return_value.__enter__.return_value = mock_cursor
+        mock_cursor.fetchone.return_value = row
+
+    @pytest.mark.parametrize(
+        ('row', 'expected'),
+        [
+            pytest.param(None, {}, id='missing-row-bootstraps'),
+            pytest.param(
+                ('"{\\"config\\": \\"2024-01-01T00:00:00Z\\"}"',),
+                {'config': utcdt('2024-01-01')},
+                id='valid-row-returns-entries',
+            ),
+        ],
+    )
+    @patch('metrics_utility.automation_controller_billing.helpers.connection')
+    def test_strict_valid_rows(self, mock_connection, row, expected):
+        self._set_cursor_row(mock_connection, row)
+
+        assert get_last_entries_from_db(strict=True) == expected
+
+    @pytest.mark.parametrize(
+        ('row', 'side_effect', 'exc'),
+        [
+            pytest.param(('',), None, ValueError, id='empty-value-row'),
+            pytest.param(('not-json{',), None, ValueError, id='malformed-json-row'),
+            pytest.param(('"[1, 2, 3]"',), None, ValueError, id='non-dict-payload'),
+            pytest.param(None, DatabaseError('Query failed'), DatabaseError, id='database-error'),
+        ],
+    )
+    @patch('metrics_utility.automation_controller_billing.helpers.connection')
+    def test_strict_unreadable_rows_raise(self, mock_connection, row, side_effect, exc):
+        if side_effect is not None:
+            mock_connection.cursor.side_effect = side_effect
+        else:
+            self._set_cursor_row(mock_connection, row)
+
+        with pytest.raises(exc):
+            get_last_entries_from_db(strict=True)
+
+    @patch('metrics_utility.automation_controller_billing.helpers.connection')
+    def test_non_strict_empty_value_row_stays_lenient(self, mock_connection):
+        self._set_cursor_row(mock_connection, ('',))
+
+        assert get_last_entries_from_db() == {}
 
 
 class TestDatetimeHook:
