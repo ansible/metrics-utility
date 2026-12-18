@@ -15,6 +15,8 @@ can use each group independently without double-counting.
 import json
 import re
 
+from functools import lru_cache
+
 import pandas as pd
 
 from metrics_utility.anonymized_rollups.base_anonymized_rollup import BaseAnonymizedRollup
@@ -335,7 +337,7 @@ class EventModulesAnonymizedRollup(BaseAnonymizedRollup):
 
         dataframe['role'] = dataframe['resolved_role'].fillna(dataframe['role']).astype(str)
         raw_role = dataframe['role']
-        dataframe['role'] = raw_role.apply(lambda x: DataframeContentUsage.extract_role_name(x))
+        dataframe['role'] = raw_role.apply(lru_cache(maxsize=256)(DataframeContentUsage.extract_role_name))
 
         # extract_role_name only recognises Galaxy-style dotted names
         # (namespace.role or namespace.collection.role). Most locally-authored
@@ -554,7 +556,8 @@ class EventModulesAnonymizedRollup(BaseAnonymizedRollup):
         collection_aggregation = {**common_aggregation, 'host_ids': ('host_id', lambda x: sorted(x.dropna().unique().tolist()))}
         collection_stats = dataframe.groupby(['collection_name', 'collection_source'], as_index=False, observed=True).agg(**collection_aggregation)
 
-        dataframe['role_collection_name'] = dataframe['role'].astype(str).apply(lambda x: extract_collection_name(x) if x and x != 'nan' else None)
+        # Batch-local cache: repeated names within one rollup run dominate the cost.
+        dataframe['role_collection_name'] = dataframe['role'].astype(str).apply(lru_cache(maxsize=256)(extract_collection_name))
         role_collection_source_str = dataframe['role_collection_name'].astype(str).map(self.collections)
         dataframe['role_collection_source'] = role_collection_source_str.fillna('Custom')
 

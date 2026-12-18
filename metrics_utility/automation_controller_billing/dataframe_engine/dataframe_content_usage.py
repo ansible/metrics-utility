@@ -2,6 +2,8 @@
 
 import re
 
+from functools import lru_cache
+
 from metrics_utility.automation_controller_billing.dataframe_engine.base import Base
 
 
@@ -38,12 +40,12 @@ class DataframeContentUsage(Base):
                 events['task_action'] = events.resolved_action.fillna(events.task_action).astype(str)
                 events['role'] = events.resolved_role.fillna(events.role).astype(str)
                 # Only get valid role names into role name
-                events['role'] = events['role'].apply(lambda x: self.extract_role_name(x))
+                events['role'] = events['role'].apply(lru_cache(maxsize=256)(self.extract_role_name))
 
                 # Rename columns to match the reality, they are just names, not normalized cols anymore
                 events.rename(columns={'task_action': 'module_name', 'role': 'role_name'}, inplace=True)
 
-                events['collection_name'] = events['module_name'].apply(self.extract_collection_name)
+                events['collection_name'] = events['module_name'].apply(lru_cache(maxsize=256)(self.extract_collection_name))
 
                 # Final cleanup if some module names didn't connect, otherwise this will fail
                 # to insert with not null constraint on module_name
