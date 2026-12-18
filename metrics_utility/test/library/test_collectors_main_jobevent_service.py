@@ -50,6 +50,7 @@ def test_sql_server_event_query_uses_positional_utc_parameters_and_sql_server_js
         since=datetime.datetime(2026, 10, 9, 7, tzinfo=eastern),
         until=datetime.datetime(2026, 10, 9, 8, tzinfo=eastern),
         row_limit=10,
+        job_limit=1_000,  # sampling is opt-in since the unsampled default; pass explicitly to exercise it
         output=Output(),
     ).gather()
     assert result.empty
@@ -82,6 +83,7 @@ def test_sql_server_event_query_handles_empty_job_window_without_limit():
         since=datetime.datetime(2026, 10, 9, 12, tzinfo=datetime.UTC),
         until=datetime.datetime(2026, 10, 9, 13, tzinfo=datetime.UTC),
         row_limit=0,
+        job_limit=1_000,  # sampling is opt-in since the unsampled default; pass explicitly to exercise it
         output=Output(),
     ).gather()
     assert result.empty
@@ -123,10 +125,12 @@ def test_main_jobevent_service_no_jobs_returns_none(mock_copy_pandas):
     # Should still call copy_table to generate DataFrame (even if 0 rows)
     mock_copy_pandas.assert_called_once()
 
-    # Verify the query has FALSE conditions (returns 0 rows but maintains schema)
+    # The inner join produces zero rows with the normal projection when there are no finished jobs.
     call_args = mock_copy_pandas.call_args
     query = call_args[0][1]
-    assert 'FALSE' in query  # Should have FALSE for empty job set
+    assert 'JOIN main_unifiedjob uj ON uj.id = e.job_id AND uj.created = e.job_created' in query
+    assert 'LIMIT ' not in query
+    mock_db.cursor.assert_not_called()
 
     # Should return DataFrame
     assert isinstance(result, pd.DataFrame)
@@ -220,7 +224,7 @@ def test_main_jobevent_service_query_structure(mock_copy_pandas):
 
 @patch('metrics_utility.library.collectors.util._copy_table_pandas')
 def test_main_jobevent_service_builds_temp_table_and_hourly_ranges(mock_copy_pandas):
-    """Test that query uses job_id IN clause and builds hourly timestamp ranges."""
+    """Diagnostic-only job sampling still picks partitions before collecting."""
     mock_db = MagicMock()
     mock_cursor = MagicMock()
     mock_db.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
@@ -234,7 +238,7 @@ def test_main_jobevent_service_builds_temp_table_and_hourly_ranges(mock_copy_pan
     since = datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
     until = datetime.datetime(2024, 2, 1, tzinfo=datetime.UTC)
 
-    instance = main_jobevent_service(db=mock_db, since=since, until=until)
+    instance = main_jobevent_service(db=mock_db, since=since, until=until, job_limit=2)
     instance.gather()
 
     call_args = mock_copy_pandas.call_args
@@ -280,14 +284,10 @@ def test_main_jobevent_service_initial_query_parameters(mock_copy_pandas):
     instance = main_jobevent_service(db=mock_db, since=since, until=until)
     instance.gather()
 
-    # Check that execute was called with correct parameters
-    mock_cursor.execute.assert_called_once()
-    call_args = mock_cursor.execute.call_args
-
-    # Should pass since and until as parameters
-    params = call_args[0][1]
-    assert params['since'] == since
-    assert params['until'] == until
+    mock_cursor.execute.assert_not_called()
+    query, params = mock_copy_pandas.call_args.args[1:]
+    assert 'uj.finished >= %s AND uj.finished < %s' in query
+    assert params == (since, until)
 
 
 @patch('metrics_utility.library.collectors.util._copy_table_pandas')

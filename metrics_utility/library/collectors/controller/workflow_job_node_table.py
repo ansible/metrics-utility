@@ -4,11 +4,16 @@ from ..util import DataframeOutput, collector, date_where, decode_sql_server_arr
 
 
 @collector
-def workflow_job_node_table(*, db=None, since=None, until=None, output=DataframeOutput()):
+def workflow_job_node_table(*, db=None, since=None, until=None, output=DataframeOutput(), controller_export=False):
     """Return workflow job nodes filtered by modified time, with success/failure/always edges."""
     vendor = getattr(db, 'vendor', None)
     aggregate = (
         "'{' + STRING_AGG(CAST(to_workflowjobnode_id AS NVARCHAR(MAX)), ',') + '}'" if vendor == 'microsoft' else 'ARRAY_AGG(to_workflowjobnode_id)'
+    )
+    predicate = (
+        'main_workflowjobnode.modified > %s AND main_workflowjobnode.modified <= %s'
+        if controller_export
+        else date_where('main_workflowjobnode.modified', since, until, vendor=vendor)
     )
     query = f"""
         SELECT
@@ -40,8 +45,11 @@ def workflow_job_node_table(*, db=None, since=None, until=None, output=Dataframe
             FROM main_workflowjobnode_always_nodes
             GROUP BY from_workflowjobnode_id
         ) always_nodes ON main_workflowjobnode.id = always_nodes.from_workflowjobnode_id
-        WHERE {date_where('main_workflowjobnode.modified', since, until, vendor=vendor)}
+        WHERE {predicate}
         ORDER BY main_workflowjobnode.id ASC
     """
-    result = output.sql(db, query)
+    if controller_export:
+        result = output.sql(db, query, (since, until))
+    else:
+        result = output.sql(db, query)
     return decode_sql_server_array_columns(result, ('success_nodes', 'failure_nodes', 'always_nodes')) if vendor == 'microsoft' else result

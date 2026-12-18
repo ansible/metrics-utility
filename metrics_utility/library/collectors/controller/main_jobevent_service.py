@@ -7,9 +7,6 @@ from metrics_utility.logger import logger
 from ..util import DataframeOutput, collector
 
 
-_DEFAULT_JOB_LIMIT = 1_000
-_DEFAULT_ROW_LIMIT = 200_000
-
 # Job-level annotation events (high signal, low volume). Playbook lifecycle
 # events (playbook_on_*) are intentionally excluded — they dominate row volume
 # while the rollup only keeps counts that are redundant with jobs/runner data.
@@ -36,7 +33,7 @@ def _normalize_limit(value, default, name):
         value = int(value)
     except (TypeError, ValueError):
         logger.warning(
-            'main_jobevent_service: invalid %s %r, falling back to default %d.',
+            'main_jobevent_service: invalid %s %r, falling back to default %r.',
             name,
             value,
             default,
@@ -44,7 +41,7 @@ def _normalize_limit(value, default, name):
         return default
     if value < 0:
         logger.warning(
-            'main_jobevent_service: negative %s %d, falling back to default %d.',
+            'main_jobevent_service: negative %s %d, falling back to default %r.',
             name,
             value,
             default,
@@ -180,25 +177,13 @@ def _mssql_event_query(where_clause, row_limit):
         OUTER APPLY (
             SELECT TOP (1) [value], [type] FROM OPENJSON(ed.res) WHERE [key] = N'deprecations'
         ) AS deprecation_data
-        LEFT JOIN main_unifiedjob uj ON uj.id = e.job_id
+        JOIN main_unifiedjob uj ON uj.id = e.job_id AND uj.created = e.job_created
         WHERE {where_clause}
     """
 
 
-@collector
-def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT_ROW_LIMIT, job_limit=_DEFAULT_JOB_LIMIT, output=DataframeOutput()):
-    """
-    Collects job events for jobs that finished in the given time window.
-
-    Jobs are selected by prioritising job_created partitions with the most jobs
-    (densest partitions first), so the event query scans as few partitions as
-    possible.  job_limit caps total jobs; row_limit caps total event rows.
-    """
-
-    job_limit = _normalize_limit(job_limit, _DEFAULT_JOB_LIMIT, 'job_limit')
-    row_limit = _normalize_limit(row_limit, _DEFAULT_ROW_LIMIT, 'row_limit')
-
-    # Fetch ALL jobs in the window — selection/prioritisation is done in Python
+def _sample_filters(db, since, until, job_limit):
+    """Legacy opt-in sample for diagnostic tools that explicitly request a job budget."""
     jobs_query = """
         SELECT
             uj.id AS job_id,
@@ -225,9 +210,7 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
 
     if job_limit is not None and len(all_jobs) > job_limit:
         logger.info(
-            'main_jobevent_service: job limit reached (%d jobs in window, selected %d '
-            'from densest partitions). Increase METRICS_SERVICE_JOBEVENT_JOB_LIMIT '
-            'if fuller coverage is needed.',
+            'main_jobevent_service: job limit reached (%d jobs in window, selected %d from densest partitions).',
             len(all_jobs),
             len(jobs),
         )
@@ -239,9 +222,31 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
     ranges = _build_job_created_ranges(jobs)
     timestamp_where_clause = _build_timestamp_where(ranges, vendor=vendor)
 
-    event_types_str = ','.join(f"'{e}'" for e in _RELEVANT_EVENTS)
-    where_clause = f'({timestamp_where_clause}) AND ({job_id_where_clause}) AND (e.event IN ({event_types_str}))'
+    return f'({timestamp_where_clause}) AND ({job_id_where_clause})'
 
+
+@collector
+def main_jobevent_service(*, db=None, since=None, until=None, row_limit=None, job_limit=None, output=DataframeOutput()):
+    """Collect all rollup-relevant events for jobs finishing in [since, until).
+
+    The normal path executes a single bound query. job_created is Controller's
+    partition key; job_id and job_created together identify the job's events.
+    Only standalone diagnostic callers that explicitly request a limit sample data.
+    """
+    job_limit = _normalize_limit(job_limit, None, 'job_limit')
+    row_limit = _normalize_limit(row_limit, None, 'row_limit')
+    vendor = getattr(db, 'vendor', None)
+    params = None
+    if job_limit is None:
+        where_clause = 'uj.finished >= %s AND uj.finished < %s'
+        if vendor == 'microsoft':
+            params = [value.astimezone(UTC) if value is not None else None for value in (since, until)]
+        else:
+            params = (since, until)
+    else:
+        where_clause = _sample_filters(db, since, until, job_limit)
+    event_types_str = ','.join(f"'{e}'" for e in _RELEVANT_EVENTS)
+    where_clause = f'{where_clause} AND e.event IN ({event_types_str})'
     limit_clause = f'LIMIT {row_limit}' if row_limit is not None else ''
 
     query = f"""
@@ -309,10 +314,11 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
             uj.started as job_started
 
         FROM main_jobevent e
+        JOIN main_unifiedjob uj ON uj.id = e.job_id AND uj.created = e.job_created
         CROSS JOIN LATERAL (
             SELECT replace(e.event_data, '\\u', '\\u005cu')::jsonb AS event_data
+            OFFSET 0  -- Keep the parsed JSON as one expression, reused by all projected fields.
         ) AS ed
-        LEFT JOIN main_unifiedjob uj ON uj.id = e.job_id
         WHERE {where_clause}
         {limit_clause}
     """
@@ -320,13 +326,11 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
     if vendor == 'microsoft':
         query = _mssql_event_query(where_clause, row_limit)
 
-    df = output.sql(db, query)
+    df = output.sql(db, query, params) if params is not None else output.sql(db, query)
 
     if row_limit is not None and len(df) >= row_limit:
         logger.info(
-            'main_jobevent_service: row limit reached (%d rows). '
-            'Events beyond the limit were not collected for this window. '
-            'Increase METRICS_SERVICE_JOBEVENT_ROW_LIMIT if fuller coverage is needed.',
+            'main_jobevent_service: row limit reached (%d rows). Diagnostic sample only.',
             row_limit,
         )
 

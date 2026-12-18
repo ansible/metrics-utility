@@ -6,8 +6,8 @@ from ..util import DataframeOutput, collector, decode_sql_server_json_columns
 
 
 @collector
-def events_table(*, db=None, since=None, until=None, output=DataframeOutput()):
-    """Return direct ``main_jobevent`` analytics rows for a modified window."""
+def events_table(*, db=None, since=None, until=None, output=DataframeOutput(), ordered=True):
+    """Read the exact modified window; bulk Parquet sinks need no database-wide ID sort."""
     since_sql, until_sql = _window(since, until)
     if getattr(db, 'vendor', None) == 'microsoft':
         since_sql, until_sql = _window(since.astimezone(UTC), until.astimezone(UTC))
@@ -55,15 +55,22 @@ def events_table(*, db=None, since=None, until=None, output=DataframeOutput()):
                  start text,
                  "end" text
              )
-        WHERE main_jobevent.modified > {since_sql}
-          AND main_jobevent.modified <= {until_sql}
-        ORDER BY main_jobevent.id ASC
+        WHERE main_jobevent.modified > %s
+          AND main_jobevent.modified <= %s
+        {'ORDER BY main_jobevent.id ASC' if ordered else ''}
     """
-    return output.sql(db, query)
+    return output.sql(db, query, (since_sql, until_sql))
 
 
 def _mssql_events_query(since_sql, until_sql):
-    """Project event JSON on SQL Server without returning artifact data."""
+    """Project event JSON on SQL Server without returning artifact data.
+
+    *since_sql* and *until_sql* are timezone-aware datetimes (UTC); they are
+    inlined as quoted ISO literals because the mssql driver comparison is
+    against datetime2 values.
+    """
+    since_literal = f"'{since_sql.isoformat()}'"
+    until_literal = f"'{until_sql.isoformat()}'"
     return f"""
         SELECT
             main_jobevent.id, main_jobevent.created, main_jobevent.modified, main_jobevent.job_created,
@@ -104,8 +111,8 @@ def _mssql_events_query(since_sql, until_sql):
         ) AS x
         OUTER APPLY (SELECT TOP (1) [value], [type] FROM OPENJSON(x.res) WHERE [key] = N'warnings') AS warning_data
         OUTER APPLY (SELECT TOP (1) [value], [type] FROM OPENJSON(x.res) WHERE [key] = N'deprecations') AS deprecation_data
-        WHERE main_jobevent.modified > {since_sql}
-          AND main_jobevent.modified <= {until_sql}
+        WHERE main_jobevent.modified > {since_literal}
+          AND main_jobevent.modified <= {until_literal}
         ORDER BY main_jobevent.id ASC
     """
 
@@ -118,4 +125,6 @@ def _window(since, until):
             raise ValueError(f'events_table: {name} must be timezone-aware')
     if since is None or until is None:
         raise ValueError('events_table requires both since and until')
-    return f"'{since.isoformat()}'", f"'{until.isoformat()}'"
+    if since >= until:
+        raise ValueError('events_table requires since < until')
+    return since, until
