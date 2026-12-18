@@ -154,3 +154,73 @@ def test_make_tgz_on_construction_error_removes_only_invocation_owned_archive(tm
     assert gap_sentinel.read_bytes() == b'sentinel-0'
     assert package.tar_path is None
     assert not list(tmp_path.glob(f'{base}-*-unknown.tar.gz'))
+
+
+def test_make_tgz_returns_false_when_archive_naming_fails(tmp_path, monkeypatch, caplog):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')])
+    sentinel = tmp_path / 'pre-existing.tar.gz'
+    sentinel.write_bytes(b'sentinel')
+
+    def fail_naming():
+        raise RuntimeError('timestamp unavailable')
+
+    monkeypatch.setattr(package, '_tarname_base', fail_naming)
+
+    assert package.make_tgz() is False
+
+    assert package.tar_path is None
+    assert sentinel.read_bytes() == b'sentinel'
+    assert list(tmp_path.glob('analytics-*.tar.gz')) == []
+    assert any('Failed to write analytics archive file' in message for message in caplog.messages)
+
+
+def test_make_tgz_returns_false_on_exclusive_open_permission_error(tmp_path, monkeypatch, caplog):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')])
+    base = package._tarname_base()
+    sentinel = tmp_path / f'{base}-0-rollup.tar.gz'
+    sentinel.write_bytes(b'sentinel-0')
+
+    def fail_open(*args, **kwargs):
+        raise PermissionError('exclusive open denied')
+
+    monkeypatch.setattr('metrics_utility.base.package.tarfile.open', fail_open)
+
+    assert package.make_tgz() is False
+
+    assert package.tar_path is None
+    assert sentinel.read_bytes() == b'sentinel-0'
+    # open failed before creating the file; no partial archive is left behind
+    assert not (tmp_path / f'{base}-1-rollup.tar.gz').exists()
+    assert any('Failed to write analytics archive file' in message for message in caplog.messages)
+
+
+def test_make_tgz_keeps_partial_archive_and_logs_when_unlink_fails(tmp_path, monkeypatch, caplog):
+    package = _make_tgz_package(tmp_path, [_FakeCollection('rollup')])
+    base = package._tarname_base()
+    gap_sentinel = tmp_path / f'{base}-0-rollup.tar.gz'
+    sentinel = tmp_path / f'{base}-2-rollup.tar.gz'
+    gap_sentinel.write_bytes(b'sentinel-0')
+    sentinel.write_bytes(b'sentinel-2')
+
+    def fail_manifest(tar):
+        raise RuntimeError('disk full')
+
+    monkeypatch.setattr(package, '_manifest_to_tar', fail_manifest)
+
+    real_unlink = pathlib.Path.unlink
+
+    def fail_unlink(self, *args, **kwargs):
+        if self.name == f'{base}-3-rollup.tar.gz':
+            raise OSError('unlink denied')
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, 'unlink', fail_unlink)
+
+    assert package.make_tgz() is False
+
+    # the invocation-owned partial archive could not be removed and is left in place
+    assert (tmp_path / f'{base}-3-rollup.tar.gz').exists()
+    assert sentinel.read_bytes() == b'sentinel-2'
+    assert gap_sentinel.read_bytes() == b'sentinel-0'
+    assert package.tar_path is None
+    assert any('Failed to remove incomplete analytics archive' in message for message in caplog.messages)
