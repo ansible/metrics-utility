@@ -1,10 +1,14 @@
 from datetime import date
 from unittest.mock import MagicMock
 
+import numpy as np
 import pandas as pd
 
 from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_jobhost_summary_usage import (
+    REACHABLE_TASK_RUN_SUM_COLUMNS,
+    TASK_RUN_SUM_COLUMNS,
     DataframeJobhostSummaryUsage,
+    _sum_task_run_columns,
 )
 from metrics_utility.metric_utils import DIRECT, INDIRECT
 
@@ -111,3 +115,82 @@ def test_indirect_hosts_are_grouped_by_hostname_and_organization():
     assert direct.iloc[0]['host_name'] == 'direct-host'
     assert direct.iloc[0]['host_runs'] == 2
     assert direct.iloc[0]['task_runs'] == 2
+
+
+def _row_wise_sum(row, columns):
+    """Reference copy of the original apply(axis=1) row sum."""
+    return sum([row[column] for column in columns])
+
+
+def test_vectorized_task_run_sums_match_row_wise_reference_for_integer_counters():
+    counters = pd.DataFrame(
+        {
+            'dark': [0, 1, 2, 0],
+            'failures': [1, 0, 2, 0],
+            'ok': [3, 4, 0, 5],
+            'skipped': [0, 1, 0, 2],
+            'ignored': [0, 0, 1, 0],
+            'rescued': [0, 1, 0, 1],
+        }
+    )
+
+    for columns in (TASK_RUN_SUM_COLUMNS, REACHABLE_TASK_RUN_SUM_COLUMNS):
+        expected = counters.apply(_row_wise_sum, axis=1, columns=columns)
+        actual = _sum_task_run_columns(counters, columns)
+
+        pd.testing.assert_series_equal(actual, expected)
+        assert actual.dtype == expected.dtype
+
+
+def test_vectorized_task_run_sums_match_row_wise_reference_with_nan():
+    counters = pd.DataFrame(
+        {
+            'dark': [0.0, np.nan, 1.0, 0.0],
+            'failures': [1.0, 0.0, np.nan, 0.0],
+            'ok': [3.0, 4.0, 2.0, np.nan],
+            'skipped': [0.0, 1.0, 0.0, 0.0],
+            'ignored': [0.0, 0.0, 1.0, 0.0],
+            'rescued': [0.0, 1.0, 0.0, 1.0],
+        }
+    )
+
+    for columns in (TASK_RUN_SUM_COLUMNS, REACHABLE_TASK_RUN_SUM_COLUMNS):
+        expected = counters.apply(_row_wise_sum, axis=1, columns=columns)
+        actual = _sum_task_run_columns(counters, columns)
+
+        pd.testing.assert_series_equal(actual, expected)
+        assert actual.dtype == expected.dtype
+
+    task_runs = _sum_task_run_columns(counters, TASK_RUN_SUM_COLUMNS)
+    reachable_task_runs = _sum_task_run_columns(counters, REACHABLE_TASK_RUN_SUM_COLUMNS)
+
+    assert task_runs.isna().tolist() == [False, True, True, True]
+    assert reachable_task_runs.isna().tolist() == [False, False, True, True]
+
+
+def test_vectorized_task_run_sums_match_row_wise_reference_for_mixed_counter_dtypes():
+    counters = pd.DataFrame(
+        {
+            'dark': [0.0, np.nan, 2.0, 0.0],
+            'failures': [1.0, 0.0, np.nan, 0.0],
+            'ok': [3, 4, 0, 5],
+            'skipped': [0, 1, 0, 2],
+            'ignored': [0, 0, 1, 0],
+            'rescued': [0.0, 1.0, 0.0, 1.0],
+        }
+    )
+
+    assert set(counters.dtypes.astype(str)) == {'int64', 'float64'}
+
+    for columns in (TASK_RUN_SUM_COLUMNS, REACHABLE_TASK_RUN_SUM_COLUMNS):
+        expected = counters.apply(_row_wise_sum, axis=1, columns=columns)
+        actual = _sum_task_run_columns(counters, columns)
+
+        pd.testing.assert_series_equal(actual, expected)
+        assert actual.dtype == expected.dtype
+
+    task_runs = _sum_task_run_columns(counters, TASK_RUN_SUM_COLUMNS)
+    reachable_task_runs = _sum_task_run_columns(counters, REACHABLE_TASK_RUN_SUM_COLUMNS)
+
+    assert task_runs.isna().tolist() == [False, True, True, False]
+    assert reachable_task_runs.isna().tolist() == [False, False, True, False]
