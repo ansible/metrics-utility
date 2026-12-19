@@ -42,6 +42,26 @@ class TestCopyTableFiles:
         # Should return list of files
         assert isinstance(result, list)
 
+    def test_copy_chunks_can_split_header_line(self, tmp_path):
+        """Test that COPY chunks splitting the header do not corrupt output."""
+        mock_db = MagicMock()
+        mock_cursor = MagicMock()
+        mock_copy = MagicMock()
+
+        mock_db.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
+        mock_db.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        mock_cursor.copy.return_value.__enter__ = MagicMock(return_value=mock_copy)
+        mock_cursor.copy.return_value.__exit__ = MagicMock(return_value=False)
+
+        mock_copy.read.side_effect = [b'id,', b'name\n1,Alice\n', b'2,Bob\n', None]
+
+        filespec = str(tmp_path / 'test_output')
+        result = _copy_table_files(mock_db, 'SELECT * FROM users', filespec)
+
+        assert len(result) == 1
+        with open(result[0]) as f:
+            assert f.read() == 'id,name\n1,Alice\n2,Bob\n'
+
     def test_uses_csv_splitter(self, tmp_path):
         """Test that CsvFileSplitter is used correctly."""
         mock_db = MagicMock()

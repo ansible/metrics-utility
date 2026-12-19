@@ -28,6 +28,63 @@ def test_basic_write():
             assert content == 'col1,col2,col3\na,b,c\nd,e,f\n'
 
 
+def test_single_line_csv_without_trailing_newline():
+    """Test that a first chunk without a newline round-trips as a complete CSV."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        filespec = os.path.join(tmpdir, 'test.csv')
+        splitter = CsvFileSplitter(filespec=filespec, max_file_size=1000)
+
+        splitter.write('col1,col2,col3')
+
+        files = splitter.file_list()
+
+        assert files == [filespec]
+        with open(files[0]) as f:
+            assert f.read() == 'col1,col2,col3'
+
+
+def test_header_split_across_writes_is_reassembled():
+    """Test that a header completed by a later chunk is used whole on rotated files."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        filespec = os.path.join(tmpdir, 'test.csv')
+        splitter = CsvFileSplitter(filespec=filespec, max_file_size=15)
+
+        splitter.write('col1,')
+        splitter.write('col2\n')
+        splitter.write('a,b,c\n')
+        splitter.write('d,e,f\n')
+
+        files = splitter.file_list()
+
+        assert len(files) == 2
+        for fname in files:
+            with open(fname) as f:
+                assert f.readline() == 'col1,col2\n'
+
+
+def test_fresh_splitter_has_no_files():
+    """Test that a splitter which never received data returns no files."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        filespec = os.path.join(tmpdir, 'test.csv')
+        splitter = CsvFileSplitter(filespec=filespec, max_file_size=1000)
+
+        assert splitter.file_list() == []
+        assert not os.path.exists(filespec)
+
+
+def test_fresh_splitter_keep_empty():
+    """Test that keep_empty=True preserves the initial file with no writes."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        filespec = os.path.join(tmpdir, 'test.csv')
+        splitter = CsvFileSplitter(filespec=filespec, max_file_size=1000)
+
+        files = splitter.file_list(keep_empty=True)
+
+        assert files == [filespec]
+        with open(files[0]) as f:
+            assert f.read() == ''
+
+
 def test_file_splitting():
     """Test that files are split when exceeding max_file_size."""
     with tempfile.TemporaryDirectory() as tmpdir:

@@ -16,6 +16,8 @@ class CsvFileSplitter(io.StringIO):
         self.currentfile = None
         self.header = None
         self.counter = 0
+        self._header_parts = None
+        self._header_complete = False
 
         self.cycle_file()
 
@@ -28,15 +30,20 @@ class CsvFileSplitter(io.StringIO):
         fname = f'{self.filespec}_split{len(self.files)}'
         self.currentfile = open(fname, 'w', encoding='utf-8')
         self.files.append(fname)
-        if self.header:
+        if self.header is not None:
             self.counter += self.currentfile.write(f'{self.header}\n')
 
     def file_list(self, keep_empty=False):
         """Returns list of written files"""
         self.currentfile.close()
 
+        # A first line without a trailing newline is still the header.
+        if self.header is None and self._header_parts is not None:
+            self.header = ''.join(self._header_parts)
+            self._header_complete = True
+
         # Check for an empty dump
-        if not keep_empty and (len(self.header) + 1 == self.counter):
+        if not keep_empty and (self.header is None or len(self.header) + 1 == self.counter):
             os.remove(self.files[-1])
             self.files = self.files[:-1]
 
@@ -51,8 +58,24 @@ class CsvFileSplitter(io.StringIO):
 
     def write(self, s):
         """Writes to file and creates new one if file exceedes threshold"""
-        if not self.header:
-            self.header = s[: s.index('\n')]
+        if s == '':
+            return
+
+        if self.header and self._header_parts is None:
+            # Header was supplied externally (e.g. by _csv_file_writer).
+            self._header_complete = True
+        elif not self._header_complete:
+            # Accumulate the first line across chunk boundaries.
+            if self._header_parts is None:
+                self._header_parts = []
+            newline = s.find('\n')
+            if newline == -1:
+                self._header_parts.append(s)
+            else:
+                self._header_parts.append(s[:newline])
+                self.header = ''.join(self._header_parts)
+                self._header_complete = True
+
         self.counter += self.currentfile.write(s)
-        if self.counter >= self.max_file_size:
+        if self.counter >= self.max_file_size and self._header_complete:
             self.cycle_file()
