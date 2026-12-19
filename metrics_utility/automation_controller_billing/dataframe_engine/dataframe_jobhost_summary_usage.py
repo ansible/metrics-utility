@@ -7,6 +7,15 @@ from metrics_utility.automation_controller_billing.helpers import merge_arrays, 
 from metrics_utility.metric_utils import DIRECT, INDIRECT, MANAGED_NODE_TYPES
 
 
+TASK_RUN_SUM_COLUMNS = ['dark', 'failures', 'ok', 'skipped', 'ignored', 'rescued']
+REACHABLE_TASK_RUN_SUM_COLUMNS = ['failures', 'ok', 'skipped', 'ignored', 'rescued']
+
+
+def _sum_task_run_columns(dataframe, columns):
+    """Sum task counters row-wise, propagating NaN like Python's sum()."""
+    return dataframe[columns].sum(axis=1, skipna=False)
+
+
 # dataframe for job_host_summary / main_indirectmanagednodeaudit
 class DataframeJobhostSummaryUsage(Base):
     """Aggregates job-host-summary (direct) and indirect managed node audit data."""
@@ -60,19 +69,12 @@ class DataframeJobhostSummaryUsage(Base):
                     billing_data['host_names_before_dedup'] = None
 
                 # Summarize all task counts into 1 col
-                def sum_columns(row):
-                    return sum([row[i] for i in ['dark', 'failures', 'ok', 'skipped', 'ignored', 'rescued']])
-
-                # Summarize all reachable task counts into 1 col
-                def sum_reachable_columns(row):
-                    return sum([row[i] for i in ['failures', 'ok', 'skipped', 'ignored', 'rescued']])
-
                 if managed_node_type == DIRECT:
-                    billing_data['task_runs'] = billing_data.apply(sum_columns, axis=1)
+                    billing_data['task_runs'] = _sum_task_run_columns(billing_data, TASK_RUN_SUM_COLUMNS)
 
                     # Filter out managed nodes that were unreachable (represented as the dark counter).
                     # We want to count hosts that had at least one task running.
-                    billing_data['reachable_task_runs'] = billing_data.apply(sum_reachable_columns, axis=1)
+                    billing_data['reachable_task_runs'] = _sum_task_run_columns(billing_data, REACHABLE_TASK_RUN_SUM_COLUMNS)
                     billing_data = billing_data[billing_data['reachable_task_runs'] > 0].copy()
 
                     # Initialize with empty dicts - will be populated during deduplication if experimental dedup is enabled
