@@ -67,6 +67,11 @@ container
 ```
 
 
+### Boolean values
+
+Environment variables parsed as booleans accept `1` and `true` as true, and `0`, `false`, `no`, `off`, or an empty value as false (all case-insensitive). Any other value, including `yes` and `on`, keeps the historical false result and logs a warning; use `1` or `true` explicitly to enable a feature. Unset variables use the caller's default.
+
+
 ### Specials:
 
 * `KUBERNETES_SERVICE_PORT` - Used by collectors' `get_install_type` - for `k8s`

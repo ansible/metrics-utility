@@ -1,5 +1,7 @@
 """Test suite for base.utils module."""
 
+import logging
+
 from unittest.mock import patch
 
 import pytest
@@ -10,70 +12,55 @@ from metrics_utility.base.utils import bool_from_env, get_max_gather_period_days
 class TestBoolFromEnv:
     """Test bool_from_env utility function."""
 
-    def test_returns_true_for_string_1(self):
-        """Test that '1' returns True."""
-        with patch.dict('os.environ', {'TEST_VAR': '1'}):
-            assert bool_from_env('TEST_VAR') is True
+    @pytest.mark.parametrize(
+        ('value', 'kwargs', 'expected', 'warns'),
+        [
+            ('1', {}, True, False),
+            ('true', {}, True, False),
+            ('TRUE', {}, True, False),
+            ('TrUe', {}, True, False),
+            ('0', {}, False, False),
+            ('false', {}, False, False),
+            ('FALSE', {}, False, False),
+            ('FaLsE', {}, False, False),
+            ('no', {}, False, False),
+            ('NO', {}, False, False),
+            ('No', {}, False, False),
+            ('nO', {}, False, False),
+            ('off', {}, False, False),
+            ('OFF', {}, False, False),
+            ('Off', {}, False, False),
+            ('oFF', {}, False, False),
+            ('', {}, False, False),
+            ('random', {}, False, True),
+            (None, {}, None, False),
+            (None, {'default': None}, None, False),
+            (None, {'default': False}, False, False),
+            (None, {'default': True}, True, False),
+        ],
+    )
+    def test_bool_from_env(self, value, kwargs, expected, warns, caplog):
+        """Test recognized values, the unrecognized-value warning, and unset defaults."""
+        name = 'MISSING_VAR' if value is None else 'TEST_VAR'
+        env = {} if value is None else {'TEST_VAR': value}
+        with caplog.at_level(logging.WARNING, logger='metrics_utility.logger'):
+            with patch.dict('os.environ', env, clear=value is None):
+                assert bool_from_env(name, **kwargs) is expected
+        if warns:
+            self.assert_unrecognized_warning(caplog, value)
+        elif value is not None:
+            assert caplog.records == []
 
-    def test_returns_true_for_string_true_lowercase(self):
-        """Test that 'true' returns True."""
-        with patch.dict('os.environ', {'TEST_VAR': 'true'}):
-            assert bool_from_env('TEST_VAR') is True
-
-    def test_returns_true_for_string_true_uppercase(self):
-        """Test that 'TRUE' returns True."""
-        with patch.dict('os.environ', {'TEST_VAR': 'TRUE'}):
-            assert bool_from_env('TEST_VAR') is True
-
-    def test_returns_true_for_string_true_mixedcase(self):
-        """Test that 'TrUe' returns True."""
-        with patch.dict('os.environ', {'TEST_VAR': 'TrUe'}):
-            assert bool_from_env('TEST_VAR') is True
-
-    def test_returns_false_for_string_0(self):
-        """Test that '0' returns False."""
-        with patch.dict('os.environ', {'TEST_VAR': '0'}):
-            assert bool_from_env('TEST_VAR') is False
-
-    def test_returns_false_for_string_false_lowercase(self):
-        """Test that 'false' returns False."""
-        with patch.dict('os.environ', {'TEST_VAR': 'false'}):
-            assert bool_from_env('TEST_VAR') is False
-
-    def test_returns_false_for_string_false_uppercase(self):
-        """Test that 'FALSE' returns False."""
-        with patch.dict('os.environ', {'TEST_VAR': 'FALSE'}):
-            assert bool_from_env('TEST_VAR') is False
-
-    def test_returns_false_for_arbitrary_string(self):
-        """Test that arbitrary strings return False."""
-        with patch.dict('os.environ', {'TEST_VAR': 'random'}):
-            assert bool_from_env('TEST_VAR') is False
-
-    def test_returns_false_for_empty_string(self):
-        """Test that empty string returns False."""
-        with patch.dict('os.environ', {'TEST_VAR': ''}):
-            assert bool_from_env('TEST_VAR') is False
-
-    def test_returns_none_when_not_set_and_no_default(self):
-        """Test that missing env var returns None when no default provided."""
-        with patch.dict('os.environ', {}, clear=True):
-            assert bool_from_env('MISSING_VAR') is None
-
-    def test_returns_default_when_not_set(self):
-        """Test that missing env var returns default value."""
-        with patch.dict('os.environ', {}, clear=True):
-            assert bool_from_env('MISSING_VAR', default=False) is False
-
-    def test_returns_custom_default_when_not_set(self):
-        """Test that missing env var returns custom default."""
-        with patch.dict('os.environ', {}, clear=True):
-            assert bool_from_env('MISSING_VAR', default=True) is True
-
-    def test_returns_none_default_explicitly(self):
-        """Test that explicit None default works."""
-        with patch.dict('os.environ', {}, clear=True):
-            assert bool_from_env('MISSING_VAR', default=None) is None
+    @staticmethod
+    def assert_unrecognized_warning(caplog, value):
+        """Assert that one warning identifies the variable, value, and False fallback."""
+        assert len(caplog.records) == 1
+        record = caplog.records[0]
+        assert record.levelno == logging.WARNING
+        message = record.getMessage()
+        assert 'TEST_VAR' in message
+        assert repr(value) in message
+        assert 'treating it as False' in message
 
 
 class TestGetMaxGatherPeriodDays:
