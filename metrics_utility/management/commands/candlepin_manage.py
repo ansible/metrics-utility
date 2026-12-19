@@ -3,7 +3,7 @@ import sys
 
 from argparse import RawDescriptionHelpFormatter
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from metrics_utility.candlepin.client import CandlepinClient
 from metrics_utility.candlepin.lifecycle import (
@@ -208,7 +208,8 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write('[dry-run] Registration result NOT saved.')
         else:
-            store.save_registration(cert_pem, key_pem, consumer_uuid)
+            if not store.save_registration(cert_pem, key_pem, consumer_uuid):
+                raise CommandError('Failed to save certificate, key, and consumer UUID.')
             self.stdout.write('Certificate, key, and consumer UUID saved.')
 
         return True
@@ -270,7 +271,8 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write('[dry-run] Renewed certificate NOT saved.')
         else:
-            store.save_cert(new_cert_pem, new_key_pem)
+            if not store.save_cert(new_cert_pem, new_key_pem):
+                raise CommandError('Failed to save renewed certificate and key.')
             self.stdout.write('Renewed certificate and key saved.')
 
         return True
