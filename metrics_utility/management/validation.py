@@ -747,12 +747,12 @@ def handle_not_crc():
 
 # patchable in tests
 def now():
-    """Return the current local datetime (patchable in tests).
+    """Return the current UTC datetime (patchable in tests).
 
     Returns:
-        :class:`datetime.datetime` representing the current moment.
+        Timezone-aware :class:`datetime.datetime` representing the current moment in UTC.
     """
-    return datetime.datetime.now()
+    return datetime.datetime.now(datetime.UTC)
 
 
 def startofday(dt):
@@ -816,7 +816,9 @@ def parse_date_param(value, help_texts={None: ''}, name=None):
 
         # actual date
         if not parsed:
-            parsed = datetime.datetime.fromisoformat(value).astimezone(datetime.UTC)
+            parsed = datetime.datetime.fromisoformat(value)
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(datetime.UTC)
     except Exception as e:
         raise UnparsableParameter(f'{str(e)}: {help_text}')
 
