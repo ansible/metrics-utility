@@ -8,6 +8,15 @@ from metrics_utility.automation_controller_billing.dataframe_engine.db_dataframe
 from metrics_utility.exceptions import NotSupportedFactory
 
 
+# Per-engine merge strategy defaults. main_host stays on per_batch because the
+# accumulate regroup measured a 0.78x regression at 1M rows.
+DEFAULT_MERGE_STRATEGIES = {
+    'job_host_summary': 'accumulate',
+    'main_jobevent': 'accumulate',
+    'main_host': 'per_batch',
+}
+
+
 class Factory:  # DataframeFactory
     """Creates the dict of dataframe engines required for the given report type."""
 
@@ -22,6 +31,17 @@ class Factory:  # DataframeFactory
         self.extractor = extractor
         self.extra_params = extra_params if extra_params is not None else {}
         self.month = month if month is not None else self.extra_params.get('month_since')
+
+    def _engine_kwargs(self, engine_name, kwargs):
+        """Return per-engine kwargs with the default merge strategy applied.
+
+        An explicit caller-provided ``extra_params['merge_strategy']`` wins over
+        the per-engine default. Each engine receives its own ``extra_params``
+        copy so one engine's strategy cannot leak into another.
+        """
+        extra_params = kwargs['extra_params'].copy()
+        extra_params.setdefault('merge_strategy', DEFAULT_MERGE_STRATEGIES[engine_name])
+        return {**kwargs, 'extra_params': extra_params}
 
     def create(self):
         """Return a dict of dataframe engine instances for the configured report type.
@@ -43,16 +63,16 @@ class Factory:  # DataframeFactory
 
         if report_type == 'CCSP':
             return {
-                'job_host_summary': DataframeJobhostSummaryUsage(**kwargs),
-                'main_jobevent': DataframeContentUsage(**kwargs),
-                'main_host': DataframeInventoryScope(**kwargs),
+                'job_host_summary': DataframeJobhostSummaryUsage(**self._engine_kwargs('job_host_summary', kwargs)),
+                'main_jobevent': DataframeContentUsage(**self._engine_kwargs('main_jobevent', kwargs)),
+                'main_host': DataframeInventoryScope(**self._engine_kwargs('main_host', kwargs)),
             }
 
         if report_type == 'CCSPv2':
             return {
-                'job_host_summary': DataframeJobhostSummaryUsage(**kwargs),
-                'main_jobevent': DataframeContentUsage(**kwargs),
-                'main_host': DataframeInventoryScope(**kwargs),
+                'job_host_summary': DataframeJobhostSummaryUsage(**self._engine_kwargs('job_host_summary', kwargs)),
+                'main_jobevent': DataframeContentUsage(**self._engine_kwargs('main_jobevent', kwargs)),
+                'main_host': DataframeInventoryScope(**self._engine_kwargs('main_host', kwargs)),
                 'data_collection_status': DataframeCollectionStatus(**kwargs),
             }
 
