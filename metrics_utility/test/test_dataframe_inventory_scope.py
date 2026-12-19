@@ -22,6 +22,14 @@ from metrics_utility.automation_controller_billing.helpers import merge_json_set
         ('not json', None),
         (None, None),
         (pd.NA, None),
+        ('{"ansible_product_serial":12345,"ansible_machine_id":"abc"}', '12345/abc'),
+        ({'ansible_product_serial': 12345, 'ansible_machine_id': 'abc'}, '12345/abc'),
+        ({'ansible_product_serial': 'abc', 'ansible_machine_id': 12345}, 'abc/12345'),
+        ({'ansible_product_serial': 12345, 'ansible_machine_id': 67890}, '12345/67890'),
+        ({'ansible_product_serial': None, 'ansible_machine_id': 'abc'}, None),
+        ({'ansible_product_serial': float('nan'), 'ansible_machine_id': 'abc'}, None),
+        ({'ansible_product_serial': 'abc'}, None),
+        ({'ansible_product_serial': '', 'ansible_machine_id': ''}, '/'),
     ],
 )
 def test_serial_from_facts_handles_facts(facts, expected):
@@ -136,8 +144,9 @@ def _single_batch(facts_values, facts='{}'):
         'not json',
         None,
         float('nan'),
+        {'ansible_product_serial': 12345, 'ansible_machine_id': 'abc'},
     ],
-    ids=['json-string', 'dict', 'nested-json', 'empty-json', 'malformed', 'none', 'nan'],
+    ids=['json-string', 'dict', 'nested-json', 'empty-json', 'malformed', 'none', 'nan', 'numeric-facts'],
 )
 def test_build_dataframe_matches_direct_helper_results(raw):
     """Pre-parsing must not change serial/facts results vs. the per-row helpers."""
