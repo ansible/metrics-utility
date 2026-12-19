@@ -197,20 +197,47 @@ def test_main_jobevent_service_query_structure(mock_copy_pandas):
     assert 'octet_length(e.event_data)' in query
     assert 'event_data_length' in query
 
+    # Should use single-pass JSON extraction. Fields are recorded as jsonb and
+    # projected with #>> '{}' to preserve the old ->> text semantics for
+    # scalars, arrays, objects, nulls, and missing keys.
+    assert query.count('jsonb_to_record(') == 1
+    assert "ed.task_action #>> '{}'" in query
+    assert "ed.resolved_action #>> '{}'" in query
+    assert "ed.resolved_role #>> '{}'" in query
+    assert "ed.duration #>> '{}'" in query
+    assert "(ed.start #>> '{}')::timestamptz" in query
+    assert '(ed."end" #>> \'{}\')::timestamptz' in query
+    assert "ed.task_uuid #>> '{}'" in query
+    assert 'ignore_errors jsonb, res jsonb' in query
+
+    # The \u escape replacement must stay conditional: strpos skips the
+    # whole-document copy when no escape is present (same result as an
+    # unconditional replace, but avoids the copy on the common path).
+    assert "strpos(e.event_data, '\\u') > 0" in query
+    assert "replace(e.event_data, '\\u', '\\u005cu')" in query
+    assert 'ELSE e.event_data' in query
+
+    # The root guard fast-paths canonical AWX objects and sends valid
+    # non-object roots (including SQL NULL) to an empty object rather than
+    # letting jsonb_to_record error.
+    assert "left(e.event_data, 1) = '{'" in query
+    assert "ltrim(e.event_data, E' \\t\\n\\r')" in query
+
     # Should have ansible_version from unified_job
     assert 'uj.ansible_version' in query or 'ansible_version' in query
 
     # ignore_errors must fall back to res._ansible_ignore_errors, since the
     # awx_display callback only sets the top-level key for runner_on_failed
     # and leaves runner_item_on_failed/runner_on_async_failed without it.
-    assert "event_data->>'ignore_errors'" in query
-    assert "event_data->'res'->>'_ansible_ignore_errors'" in query
+    assert "btrim(lower(ed.ignore_errors #>> '{}'))" in query
+    assert "(ed.ignore_errors #>> '{}')::boolean" in query
+    assert "ed.res->>'_ansible_ignore_errors'" in query
 
     # The boolean cast must be guarded by a CASE expression to avoid
     # InvalidTextRepresentation when the value is a non-boolean string
     # (e.g. an unrendered Jinja template like '{{ some_var }}').
-    assert "CASE WHEN btrim(lower(ed.event_data->>'ignore_errors'))" in query
-    assert "CASE WHEN btrim(lower(ed.event_data->'res'->>'_ansible_ignore_errors'))" in query
+    assert "CASE WHEN btrim(lower(ed.ignore_errors #>> '{}'))" in query
+    assert "CASE WHEN btrim(lower(ed.res->>'_ansible_ignore_errors'))" in query
 
     # The allowlist must cover all PostgreSQL boolean input literals:
     # true/false, t/f, y/n, 1/0, yes/no, on/off (case-insensitive).
