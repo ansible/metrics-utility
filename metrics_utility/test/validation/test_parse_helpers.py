@@ -1,4 +1,6 @@
 import datetime
+import os
+import time
 
 from unittest.mock import patch
 
@@ -6,6 +8,7 @@ import pytest
 
 from metrics_utility.exceptions import MetricsException
 from metrics_utility.management.validation import (
+    now,
     parse_date_param,
     parse_number_of_days,
 )
@@ -42,6 +45,31 @@ def test_parse_date_param():
     # unknown suffix
     with pytest.raises(MetricsException):
         parse_date_param('4x')
+
+
+@pytest.mark.skipif(not hasattr(time, 'tzset'), reason='time.tzset not available on this platform')
+def test_parse_date_param_naive_iso_is_utc_regardless_of_host_tz():
+    previous_tz = os.environ.get('TZ')
+    try:
+        os.environ['TZ'] = 'America/New_York'
+        time.tzset()
+        assert parse_date_param('2024-01-01') == datetime.datetime(2024, 1, 1, 0, 0, tzinfo=datetime.UTC)
+    finally:
+        if previous_tz is None:
+            del os.environ['TZ']
+        else:
+            os.environ['TZ'] = previous_tz
+        time.tzset()
+
+
+def test_parse_date_param_aware_offset_converted_to_utc():
+    assert parse_date_param('2024-01-01T00:00:00+02:00') == datetime.datetime(2023, 12, 31, 22, 0, tzinfo=datetime.UTC)
+
+
+def test_now_returns_aware_utc():
+    current = now()
+    assert current.tzinfo is datetime.UTC
+    assert current.utcoffset() == datetime.timedelta(0)
 
 
 def test_parse_number_of_days():
