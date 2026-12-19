@@ -9,6 +9,8 @@ because metrics_utility is not in INSTALLED_APPS.
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
+from django.core.management.base import CommandError
+
 from metrics_utility.management.commands.candlepin_manage import Command
 from metrics_utility.management.validation import CANDLEPIN_UUID_PLACEHOLDER
 
@@ -70,6 +72,10 @@ def _run(subcommand, *extra_args, **kwargs):
     exit_code = 0
     try:
         cmd.handle(**defaults)
+    except CommandError as e:
+        # Mirror Django's management runner: report and exit non-zero.
+        err.write(f'CommandError: {e}')
+        exit_code = e.returncode
     except SystemExit as e:
         exit_code = e.code
 
@@ -108,9 +114,28 @@ class TestRegisterSubcommand:
                 with patch('metrics_utility.management.commands.candlepin_manage.CandlepinClient') as MockClient:
                     MockClient.return_value.register_consumer.return_value = (SAMPLE_CERT_PEM, SAMPLE_KEY_PEM, CONSUMER_UUID)
                     with patch('metrics_utility.management.commands.candlepin_manage.parse_cert', return_value=SAMPLE_CERT_INFO):
-                        _run('register', username=SAMPLE_USERNAME, password=SAMPLE_PASSWORD, org=SAMPLE_ORG)
+                        stdout, _, exit_code = _run('register', username=SAMPLE_USERNAME, password=SAMPLE_PASSWORD, org=SAMPLE_ORG)
 
         mock_store.save_registration.assert_called_once_with(SAMPLE_CERT_PEM, SAMPLE_KEY_PEM, CONSUMER_UUID)
+        assert exit_code == 0
+        assert 'Certificate, key, and consumer UUID saved.' in stdout
+
+    def test_save_failure_raises_command_error(self, monkeypatch):
+        monkeypatch.delenv('METRICS_UTILITY_PROXY_URL', raising=False)
+        monkeypatch.setenv('METRICS_UTILITY_CANDLEPIN_ORG', SAMPLE_ORG)
+        mock_store = _make_mock_store()
+        mock_store.save_registration.return_value = False
+
+        with patch('metrics_utility.management.commands.candlepin_manage.get_candlepin_store', return_value=mock_store):
+            with patch('metrics_utility.management.commands.candlepin_manage._resolve_registration_credentials', return_value=(None, None, None)):
+                with patch('metrics_utility.management.commands.candlepin_manage.CandlepinClient') as MockClient:
+                    MockClient.return_value.register_consumer.return_value = (SAMPLE_CERT_PEM, SAMPLE_KEY_PEM, CONSUMER_UUID)
+                    with patch('metrics_utility.management.commands.candlepin_manage.parse_cert', return_value=SAMPLE_CERT_INFO):
+                        stdout, stderr, exit_code = _run('register', username=SAMPLE_USERNAME, password=SAMPLE_PASSWORD, org=SAMPLE_ORG)
+
+        assert exit_code != 0
+        assert 'Failed to save certificate, key, and consumer UUID.' in stderr
+        assert 'Certificate, key, and consumer UUID saved.' not in stdout
 
     def test_dry_run_skips_save(self, monkeypatch):
         monkeypatch.delenv('METRICS_UTILITY_PROXY_URL', raising=False)
@@ -289,7 +314,23 @@ class TestRenewSubcommand:
         MockClient.return_value.regenerate_cert.assert_called_once()
         mock_store.save_cert.assert_called_once_with(SAMPLE_NEW_CERT, SAMPLE_NEW_KEY)
         assert exit_code == 0
-        assert 'renewed' in stdout.lower()
+        assert 'Renewed certificate and key saved.' in stdout
+
+    def test_save_failure_raises_command_error(self, monkeypatch):
+        monkeypatch.delenv('METRICS_UTILITY_PROXY_URL', raising=False)
+        mock_store = _make_mock_store(cert_pem=SAMPLE_CERT_PEM, key_pem=SAMPLE_KEY_PEM, uuid=CONSUMER_UUID)
+        mock_store.save_cert.return_value = False
+
+        with patch('metrics_utility.management.commands.candlepin_manage.get_candlepin_store', return_value=mock_store):
+            with patch('metrics_utility.management.commands.candlepin_manage.parse_cert', side_effect=[SAMPLE_CERT_INFO, SAMPLE_NEW_CERT_INFO]):
+                with patch('metrics_utility.management.commands.candlepin_manage.needs_renewal', return_value=True):
+                    with patch('metrics_utility.management.commands.candlepin_manage.CandlepinClient') as MockClient:
+                        MockClient.return_value.regenerate_cert.return_value = (SAMPLE_NEW_CERT, SAMPLE_NEW_KEY)
+                        stdout, stderr, exit_code = _run('renew')
+
+        assert exit_code != 0
+        assert 'Failed to save renewed certificate and key.' in stderr
+        assert 'Renewed certificate and key saved.' not in stdout
 
     def test_force_renews_even_when_cert_healthy(self, monkeypatch):
         monkeypatch.delenv('METRICS_UTILITY_PROXY_URL', raising=False)
