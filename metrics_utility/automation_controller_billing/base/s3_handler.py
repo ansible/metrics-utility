@@ -100,8 +100,9 @@ class S3Handler:
             client.download_file(self.bucket_name, full_name, local_filename)
             status = True
         except ClientError as e:
-            code = int(e.response['Error']['Code'])
-            if code == 404:
+            code = e.response.get('Error', {}).get('Code')
+            http_status = e.response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+            if code in ('404', 'NoSuchKey') or http_status == 404:
                 status = False
             else:
                 raise
