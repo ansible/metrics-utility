@@ -8,7 +8,28 @@ from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_in
     DataframeInventoryScope,
     serial_from_facts,
 )
+from metrics_utility.automation_controller_billing.extract.base import Base
 from metrics_utility.automation_controller_billing.helpers import merge_json_sets
+
+
+MAIN_HOST_COLUMNS = [
+    'host_name',
+    'inventory_name',
+    'organization_name',
+    'canonical_facts',
+    'facts',
+    'last_automation',
+    'ansible_host_variable',
+]
+
+
+def _build_main_host_batch(tmp_path, name, rows):
+    """Read a main_host CSV through the real extractor read path."""
+    directory = tmp_path / name
+    directory.mkdir()
+    pd.DataFrame(rows, columns=MAIN_HOST_COLUMNS).to_csv(directory / 'main_host.csv', index=False)
+    extractor = Base({'ship_path': str(tmp_path), 'optional_sheets': None})
+    return extractor.build_data_batch(str(directory), 'main_host')
 
 
 @pytest.mark.parametrize(
@@ -95,6 +116,81 @@ def test_build_dataframe_combines_serials_across_batches():
     assert len(result) == 1
     assert result.iloc[0]['host_name'] == 'host'
     assert result.iloc[0]['serials'] == {'serial-a/machine-a', 'serial-b/machine-b'}
+
+
+def test_build_dataframe_merges_numeric_looking_names_across_csv_batches(tmp_path):
+    """Typed CSV reads must keep numeric-looking names exact across batches."""
+    canonical_facts = '{"ansible_product_serial":"serial-001","ansible_machine_id":"machine-001"}'
+    facts = '{"ansible_distribution":"RedHat"}'
+    batch_a = _build_main_host_batch(
+        tmp_path,
+        'batch_a',
+        [
+            {
+                'host_name': '001',
+                'inventory_name': '001',
+                'organization_name': '001',
+                'canonical_facts': canonical_facts,
+                'facts': facts,
+                'last_automation': '2026-01-01T12:00:00+00:00',
+                'ansible_host_variable': None,
+            }
+        ],
+    )
+    batch_b = _build_main_host_batch(
+        tmp_path,
+        'batch_b',
+        [
+            {
+                'host_name': '001',
+                'inventory_name': '001',
+                'organization_name': '001',
+                'canonical_facts': canonical_facts,
+                'facts': facts,
+                'last_automation': '2026-01-01T13:00:00+00:00',
+                'ansible_host_variable': None,
+            },
+            {
+                'host_name': 'server-a',
+                'inventory_name': 'inventory-a',
+                'organization_name': 'org-a',
+                'canonical_facts': '{"ansible_product_serial":"serial-a","ansible_machine_id":"machine-a"}',
+                'facts': facts,
+                'last_automation': '2026-01-01T14:00:00+00:00',
+                'ansible_host_variable': None,
+            },
+        ],
+    )
+    batches = [
+        {
+            'main_host': batch_a,
+            'main_host_daily': pd.DataFrame(),
+            'config': {'install_uuid': 'install'},
+        },
+        {
+            'main_host': batch_b,
+            'main_host_daily': pd.DataFrame(),
+            'config': {'install_uuid': 'install'},
+        },
+    ]
+
+    result = _engine_for_batches(batches).build_dataframe()
+
+    assert len(result) == 2
+    assert set(result['host_name']) == {'001', 'server-a'}
+
+    row = result[result['host_name'] == '001'].iloc[0]
+    assert row['organizations'] == {'001'}
+    assert row['inventories'] == {'001'}
+    assert '001' in row['organizations']
+    assert '001' in row['inventories']
+    assert 1 not in row['organizations']
+    assert 1 not in row['inventories']
+    assert all(isinstance(value, str) for value in row['organizations'] | row['inventories'])
+
+    server_row = result[result['host_name'] == 'server-a'].iloc[0]
+    assert server_row['organizations'] == {'org-a'}
+    assert server_row['inventories'] == {'inventory-a'}
 
 
 def _engine_for_batches(batches):

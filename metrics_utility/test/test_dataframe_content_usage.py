@@ -1,8 +1,12 @@
 """Unit tests for DataframeContentUsage static regex helper methods."""
 
+from datetime import date
+from unittest.mock import MagicMock
+
 from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_content_usage import (
     DataframeContentUsage,
 )
+from metrics_utility.automation_controller_billing.extract.base import Base
 
 
 # ---------------------------------------------------------------------------
@@ -105,3 +109,63 @@ class TestRegexpPatterns:
         pattern = DataframeContentUsage.standalone_role_regexp()
         assert isinstance(pattern, str)
         assert len(pattern) > 0
+
+
+# ---------------------------------------------------------------------------
+# build_dataframe
+# ---------------------------------------------------------------------------
+
+
+MAIN_JOBEVENT_HEADER = 'host_name,task_action,resolved_action,role,resolved_role,job_remote_id,duration'
+
+
+def _build_main_jobevent_batch(tmp_path, name, rows):
+    """Read a main_jobevent CSV through the real extractor read path."""
+    directory = tmp_path / name
+    directory.mkdir()
+    (directory / 'main_jobevent.csv').write_text(
+        MAIN_JOBEVENT_HEADER + '\n' + '\n'.join(rows) + '\n',
+        encoding='utf-8',
+    )
+    extractor = Base({'ship_path': str(tmp_path), 'optional_sheets': None})
+    return extractor.build_data_batch(str(directory), 'main_jobevent')
+
+
+def test_numeric_looking_hostnames_merge_across_batches(tmp_path):
+    """A numeric-looking host_name must not split when another batch has text."""
+    batch_a = _build_main_jobevent_batch(
+        tmp_path,
+        'batch_a',
+        ['001,ansible.builtin.copy,,ns.col.role,,7,1.0'],
+    )
+    batch_b = _build_main_jobevent_batch(
+        tmp_path,
+        'batch_b',
+        [
+            '001,ansible.builtin.copy,,ns.col.role,,7,2.0',
+            'server-a,ansible.builtin.copy,,ns.col.role,,7,4.0',
+        ],
+    )
+    extractor = MagicMock()
+    extractor.iter_batches.return_value = iter(
+        [
+            {'main_jobevent': batch_a, 'config': {'install_uuid': 'install-uuid'}},
+            {'main_jobevent': batch_b, 'config': {'install_uuid': 'install-uuid'}},
+        ]
+    )
+    engine = DataframeContentUsage(
+        extractor=extractor,
+        month=date(2026, 9, 1),
+        extra_params={'since_date': date(2026, 9, 23), 'until_date': date(2026, 9, 23)},
+    )
+
+    result = engine.build_dataframe()
+
+    assert len(result) == 2
+    row = result[result['host_name'] == '001'].iloc[0]
+    assert row['module_name'] == 'ansible.builtin.copy'
+    assert row['collection_name'] == 'ansible.builtin'
+    assert row['role_name'] == 'ns.col.role'
+    assert row['task_runs'] == 2
+    assert row['duration'] == 3.0
+    assert set(result['host_name']) == {'001', 'server-a'}
