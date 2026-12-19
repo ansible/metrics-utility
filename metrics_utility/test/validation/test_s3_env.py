@@ -407,12 +407,21 @@ def test_s3handler_operations_share_cached_client(mock_session_cls, tmp_path):
     client.get_paginator.assert_called_with('list_objects')
 
 
+@pytest.mark.parametrize(
+    'error_response',
+    [
+        {'Error': {'Code': '404'}},
+        {'Error': {'Code': 'NoSuchKey'}, 'ResponseMetadata': {'HTTPStatusCode': 404}},
+        {'Error': {'Code': 'NoSuchKey'}},
+        {'Error': {'Code': 'InternalError'}, 'ResponseMetadata': {'HTTPStatusCode': 404}},
+    ],
+)
 @patch('metrics_utility.automation_controller_billing.base.s3_handler.boto3.Session')
-def test_s3handler_download_file_404_returns_false(mock_session_cls, tmp_path):
-    """download_file() should return False on a 404 ClientError, using the cached client."""
+def test_s3handler_download_file_not_found_returns_false(mock_session_cls, tmp_path, error_response):
+    """download_file() should return False on a missing-key code or an HTTP 404 response."""
     handler, session = _mocked_handler(mock_session_cls)
     client = session.client.return_value
-    client.download_file.side_effect = ClientError({'Error': {'Code': '404'}}, 'HeadObject')
+    client.download_file.side_effect = ClientError(error_response, 'HeadObject')
 
     assert handler.download_file('missing.csv', str(tmp_path / 'missing.csv')) is False
     client.download_file.assert_called_once_with('test-bucket', 'missing.csv', str(tmp_path / 'missing.csv'))
@@ -424,7 +433,7 @@ def test_s3handler_download_file_other_error_reraises(mock_session_cls, tmp_path
     """download_file() should re-raise non-404 ClientErrors."""
     handler, session = _mocked_handler(mock_session_cls)
     client = session.client.return_value
-    error = ClientError({'Error': {'Code': '403'}}, 'HeadObject')
+    error = ClientError({'Error': {'Code': 'AccessDenied'}, 'ResponseMetadata': {'HTTPStatusCode': 403}}, 'HeadObject')
     client.download_file.side_effect = error
 
     with pytest.raises(ClientError) as excinfo:
