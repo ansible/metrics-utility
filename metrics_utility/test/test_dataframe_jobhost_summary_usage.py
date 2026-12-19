@@ -2,6 +2,7 @@ from datetime import date
 from unittest.mock import MagicMock
 
 import pandas as pd
+import pytest
 
 from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_jobhost_summary_usage import (
     DataframeJobhostSummaryUsage,
@@ -183,3 +184,82 @@ def test_numeric_looking_text_keys_merge_across_batches(tmp_path):
     assert batch_a['host_remote_id'].dtype == pd.Int64Dtype()
     assert batch_a['host_remote_id'].isna().all()
     assert batch_b['host_remote_id'].tolist() == [7, 8]
+
+
+COUNTER_COLUMNS = ['dark', 'failures', 'ok', 'skipped', 'ignored', 'rescued']
+
+
+def _direct_row(**overrides):
+    row = {
+        'created': '2026-09-23T12:00:00+00:00',
+        'job_created': '2026-09-23T11:59:00+00:00',
+        'host_name': 'direct-host',
+        'changed': 0,
+        'dark': 0,
+        'failures': 0,
+        'ok': 2,
+        'skipped': 1,
+        'ignored': 0,
+        'rescued': 0,
+        'job_remote_id': 99,
+        'job_template_name': 'direct-node-test',
+        'organization_name': 'Engineering',
+    }
+    row.update(overrides)
+    return row
+
+
+def _build_direct_usage(rows):
+    extractor = MagicMock()
+    extractor.iter_batches.return_value = iter(
+        [
+            {
+                'job_host_summary': pd.DataFrame(rows),
+                'main_indirectmanagednodeaudit': pd.DataFrame(),
+                'config': {'install_uuid': 'install-uuid'},
+            }
+        ]
+    )
+    dataframe = DataframeJobhostSummaryUsage(
+        extractor=extractor,
+        month=date(2026, 9, 1),
+        extra_params={'since_date': date(2026, 9, 23), 'until_date': date(2026, 9, 23)},
+    )
+    return dataframe.build_dataframe()
+
+
+@pytest.mark.parametrize(
+    ('counter', 'expected_task_runs'),
+    [
+        ('dark', 3),
+        ('failures', 3),
+        ('ok', 1),
+        ('skipped', 2),
+        ('ignored', 3),
+        ('rescued', 3),
+    ],
+)
+def test_direct_host_with_nan_counter_counts_it_as_zero(counter, expected_task_runs):
+    """An empty counter cell must not drop the host or change task_runs."""
+    result = _build_direct_usage([_direct_row(**{counter: float('nan')})])
+
+    assert len(result) == 1
+    assert result.iloc[0]['host_name'] == 'direct-host'
+    assert result.iloc[0]['host_runs'] == 1
+    assert result.iloc[0]['task_runs'] == expected_task_runs
+
+
+def test_direct_host_with_all_nan_counters_is_dropped():
+    """When every counter is empty, reachable_task_runs is 0 and the host stays filtered out."""
+    result = _build_direct_usage([_direct_row(**{counter: float('nan') for counter in COUNTER_COLUMNS})])
+
+    assert result.empty
+
+
+def test_direct_host_with_nan_dark_counter_casts_task_runs_to_int():
+    """A missing dark counter must not leave NaN task_runs for the later int cast."""
+    result = _build_direct_usage([_direct_row(dark=float('nan'))])
+
+    assert len(result) == 1
+    assert result.iloc[0]['task_runs'] == 3
+    assert pd.api.types.is_integer_dtype(result['task_runs'])

@@ -14,6 +14,8 @@ class DataframeJobhostSummaryUsage(Base):
     def build_dataframe(self):
         # A daily rollup dataframe
         billing_data_monthly_rollup = None
+        counter_columns = ['dark', 'failures', 'ok', 'skipped', 'ignored', 'rescued']
+        reachable_counter_columns = ['failures', 'ok', 'skipped', 'ignored', 'rescued']
 
         for date in self.dates():
             ###############################
@@ -61,13 +63,16 @@ class DataframeJobhostSummaryUsage(Base):
 
                 # Summarize all task counts into 1 col
                 def sum_columns(row):
-                    return sum([row[i] for i in ['dark', 'failures', 'ok', 'skipped', 'ignored', 'rescued']])
+                    return sum([row[i] for i in counter_columns])
 
                 # Summarize all reachable task counts into 1 col
                 def sum_reachable_columns(row):
-                    return sum([row[i] for i in ['failures', 'ok', 'skipped', 'ignored', 'rescued']])
+                    return sum([row[i] for i in reachable_counter_columns])
 
                 if managed_node_type == DIRECT:
+                    # Empty counter cells in malformed/older CSVs count as 0.
+                    billing_data[counter_columns] = billing_data[counter_columns].fillna(0)
+
                     billing_data['task_runs'] = billing_data.apply(sum_columns, axis=1)
 
                     # Filter out managed nodes that were unreachable (represented as the dark counter).
