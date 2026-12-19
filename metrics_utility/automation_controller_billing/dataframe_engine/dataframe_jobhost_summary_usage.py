@@ -102,6 +102,8 @@ class DataframeJobhostSummaryUsage(Base):
 
                 billing_data_monthly_rollup = self.merge(billing_data_monthly_rollup, billing_data_group)
 
+        billing_data_monthly_rollup = self.finalize_merge(billing_data_monthly_rollup)
+
         if billing_data_monthly_rollup is None or billing_data_monthly_rollup.empty:
             return self.empty()
 

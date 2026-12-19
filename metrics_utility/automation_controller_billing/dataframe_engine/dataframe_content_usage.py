@@ -65,6 +65,8 @@ class DataframeContentUsage(Base):
 
                 content_explorer_rollup = self.merge(content_explorer_rollup, events_group)
 
+        content_explorer_rollup = self.finalize_merge(content_explorer_rollup)
+
         if content_explorer_rollup is None or content_explorer_rollup.empty:
             return self.empty()
 

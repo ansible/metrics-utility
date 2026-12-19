@@ -291,12 +291,94 @@ class Base:
         Returns:
             The merged and type-cast rollup DataFrame.
         """
+        if self.extra_params.get('merge_strategy') == 'accumulate':
+            return self.accumulate_merge(rollup, new_group)
+
         if rollup is None:
             return new_group
 
         rollup = pd.merge(rollup, new_group, on=self.unique_index_columns(), how='outer', validate='one_to_one')
         rollup = self.summarize_merged_dataframes(rollup, self.data_columns(), operations=self.operations())
         return self.cast_dataframe(rollup, self.cast_types())
+
+    def accumulate_merge(self, rollup, new_group):
+        """Collect non-empty batch DataFrames for one final regroup.
+
+        Experimental alternate to :meth:`merge`, selected with
+        ``extra_params['merge_strategy'] == 'accumulate'``. Per-batch
+        ``group()`` output is unique by construction, so the accumulate path
+        intentionally omits the per-batch merge's ``validate='one_to_one'``
+        duplicate-key guard.
+
+        Args:
+            rollup: List of accumulated batch DataFrames, or None initially.
+            new_group: Freshly aggregated batch DataFrame.
+
+        Returns:
+            The list of non-empty batch DataFrames.
+        """
+        if rollup is None:
+            rollup = []
+        if new_group is not None and not new_group.empty:
+            rollup.append(new_group)
+        return rollup
+
+    def finalize_merge(self, rollup):
+        """Collapse an accumulated batch list into the final DataFrame.
+
+        The default per-batch path passes a DataFrame (or None), which is
+        returned unchanged. The accumulate strategy passes a list that is
+        concatenated and regrouped once.
+
+        Args:
+            rollup: Accumulated rollup DataFrame or list of batch DataFrames.
+
+        Returns:
+            The finalized rollup DataFrame.
+        """
+        if not isinstance(rollup, list):
+            return rollup
+        if not rollup:
+            return self.empty()
+        if len(rollup) == 1:
+            return rollup[0]
+
+        combined = pd.concat(rollup)
+        grouped = self.regroup_merged(combined)
+        return self.cast_dataframe(grouped, self.cast_types())
+
+    def regroup_merged(self, dataframe):
+        """Regroup concatenated batches in one pass for the accumulate strategy.
+
+        Mirrors :meth:`summarize_merged_dataframes` semantics with a single
+        groupby instead of repeated outer merges. ``sort=True`` matches the
+        lexicographically sorted key order produced by repeated outer merges.
+
+        Args:
+            dataframe: Concatenated batch DataFrames containing the unique
+                index columns and data columns.
+
+        Returns:
+            The grouped DataFrame.
+        """
+        operations = self.operations()
+        aggregations = {}
+        for col in self.data_columns():
+            operation = operations.get(col)
+            if operation == 'min':
+                aggregations[col] = (col, 'min')
+            elif operation == 'max':
+                aggregations[col] = (col, 'max')
+            elif operation == 'combine_set':
+                aggregations[col] = (col, merge_sets)
+            elif operation == 'combine_json_values':
+                aggregations[col] = (col, merge_setdicts)
+            elif operation == 'combine_json':
+                aggregations[col] = (col, lambda s: reduce(combine_json, s, {}))
+            else:
+                aggregations[col] = (col, 'sum')
+
+        return dataframe.groupby(self.unique_index_columns(), dropna=False, sort=True).agg(**aggregations)
 
     def dedup(self, dataframe, hostname_mapping=None):
         """Apply hostname deduplication to a rollup DataFrame.
