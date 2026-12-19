@@ -23,7 +23,6 @@ import shutil
 
 from datetime import datetime
 
-import pandas as pd
 import pytest
 
 from metrics_utility.library.storage.segment import StorageSegment
@@ -47,7 +46,7 @@ from metrics_utility.test.test_anonymized_rollups.big_test1.job7 import jobhosts
 from metrics_utility.test.test_anonymized_rollups.big_test1.job7 import jobs as jobs7
 from metrics_utility.test.test_anonymized_rollups.big_test1.job8 import jobhostsummary as jhs8
 from metrics_utility.test.test_anonymized_rollups.big_test1.job8 import jobs as jobs8
-from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data
+from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data, create_csv_file
 
 
 @pytest.fixture(scope='module')
@@ -56,31 +55,6 @@ def cleanup_test_data():
     for d in ['./out/data/2024/01/15', './out/rollups/2024/01/15']:
         if os.path.exists(d):
             shutil.rmtree(d)
-
-
-def create_csv_file(data_list, csv_path):
-    """
-    Create a CSV file from a list of dictionaries.
-
-    Args:
-        data_list: List of dictionaries to convert to CSV
-        csv_path: Path where to save the CSV file
-
-    Returns:
-        The path to the created CSV file, or None if data_list is empty
-    """
-    # Create directory if it doesn't exist
-    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-
-    # Skip creating CSV for empty data
-    if not data_list:
-        return None
-
-    # Convert list of dicts to DataFrame then to CSV
-    df = pd.DataFrame(data_list)
-    df.to_csv(csv_path, index=False, encoding='utf-8')
-
-    return csv_path
 
 
 def split_data_into_parts(data_list, num_parts):

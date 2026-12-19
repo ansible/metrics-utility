@@ -1422,7 +1422,7 @@ def test_jobs_anonymized_rollups_statistics_ansible_versions():
 
     from datetime import datetime
 
-    from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data
+    from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data, create_csv_file
     from metrics_utility.test.test_anonymized_rollups.test_credentials_anonymized_rollup import credentials
     from metrics_utility.test.test_anonymized_rollups.test_events_modules_anonymized_rollups import events
     from metrics_utility.test.test_anonymized_rollups.test_execution_environments_anonymized_rollups import execution_environments
@@ -1439,14 +1439,6 @@ def test_jobs_anonymized_rollups_statistics_ansible_versions():
     data_dir = f'{base_path}/data/{year}/{month:02d}/{day:02d}'
 
     # Create CSV files
-    def create_csv_file(data_list, csv_path):
-        os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-        if not data_list:
-            return None
-        df = pd.DataFrame(data_list)
-        df.to_csv(csv_path, index=False, encoding='utf-8')
-        return csv_path
-
     jobs_csv = create_csv_file(jobs, f'{data_dir}/unified_jobs.csv')
     events_csv = create_csv_file(events, f'{data_dir}/main_jobevent.csv')
     ee_csv = create_csv_file(execution_environments, f'{data_dir}/execution_environments.csv')
