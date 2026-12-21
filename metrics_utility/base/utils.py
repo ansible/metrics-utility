@@ -26,15 +26,31 @@ def get_optional_collectors():
     return list(filter(bool, os.getenv('METRICS_UTILITY_OPTIONAL_COLLECTORS', 'main_jobevent').strip(', \t').split(',')))
 
 
+_TRUE_VALUES = frozenset({'1', 'true'})
+_FALSE_VALUES = frozenset({'0', 'false', 'no', 'off', ''})
+
+
 def bool_from_env(name, default=None):
     """
     Convert environment variable to boolean.
-    Returns True if value is '1' or 'true' (case-insensitive).
-    Returns default if environment variable is not set.
+    Returns True for '1' or 'true', and False for '0', 'false', 'no', 'off',
+    or an empty string (all case-insensitive). Unrecognized values return
+    False and log a warning. Returns default if environment variable is not set.
     """
     s = os.getenv(name, None)
     if s is None:
         return default
 
-    b = s.lower() in {'1', 'true'}
-    return b
+    value = s.lower()
+    if value in _TRUE_VALUES:
+        return True
+
+    if value not in _FALSE_VALUES:
+        logger.warning(
+            'Unrecognized boolean value %r for environment variable %s; treating it as False. '
+            'Accepted true values: "1", "true". Accepted false values: "0", "false", "no", "off", and empty.',
+            s,
+            name,
+        )
+
+    return False
