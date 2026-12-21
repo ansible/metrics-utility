@@ -256,14 +256,16 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
             e.parent_uuid,
             e.event,
 
-            -- JSON extracted fields
-            (ed.event_data->>'task_action')       AS task_action,
-            (ed.event_data->>'resolved_action')   AS resolved_action,
-            (ed.event_data->>'resolved_role')     AS resolved_role,
-            (ed.event_data->>'duration')          AS duration,
-            (ed.event_data->>'start')::timestamptz AS start,
-            (ed.event_data->>'end')::timestamptz   AS end,
-            (ed.event_data->>'task_uuid')        AS task_uuid,
+            -- JSON extracted fields. Record as jsonb and use #>> '{{}}' to
+            -- preserve the old ->> text semantics for scalars, arrays,
+            -- objects, nulls, and missing keys.
+            ed.task_action #>> '{{}}'               AS task_action,
+            ed.resolved_action #>> '{{}}'           AS resolved_action,
+            ed.resolved_role #>> '{{}}'             AS resolved_role,
+            ed.duration #>> '{{}}'                  AS duration,
+            (ed.start #>> '{{}}')::timestamptz      AS start,
+            (ed."end" #>> '{{}}')::timestamptz      AS end,
+            ed.task_uuid #>> '{{}}'                 AS task_uuid,
 
             -- ignore_errors: the awx_display callback only ever writes the
             -- top-level event_data.ignore_errors key for runner_on_failed.
@@ -278,12 +280,12 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
             -- unrendered Jinja templates like '{{ some_var }}') that would
             -- crash a bare ::boolean cast with InvalidTextRepresentation.
             COALESCE(
-                CASE WHEN btrim(lower(ed.event_data->>'ignore_errors'))
+                CASE WHEN btrim(lower(ed.ignore_errors #>> '{{}}'))
                           IN ('true','false','t','f','y','n','1','0','yes','no','on','off')
-                     THEN (ed.event_data->>'ignore_errors')::boolean END,
-                CASE WHEN btrim(lower(ed.event_data->'res'->>'_ansible_ignore_errors'))
+                     THEN (ed.ignore_errors #>> '{{}}')::boolean END,
+                CASE WHEN btrim(lower(ed.res->>'_ansible_ignore_errors'))
                           IN ('true','false','t','f','y','n','1','0','yes','no','on','off')
-                     THEN (ed.event_data->'res'->>'_ansible_ignore_errors')::boolean END,
+                     THEN (ed.res->>'_ansible_ignore_errors')::boolean END,
                 false
             ) AS ignore_errors,
             e.failed,
@@ -299,8 +301,8 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
             e.host_name,
 
             -- Warnings and deprecations (json arrays)
-            ed.event_data->'res'->'warnings'     AS warnings,
-            ed.event_data->'res'->'deprecations' AS deprecations,
+            ed.res->'warnings'     AS warnings,
+            ed.res->'deprecations' AS deprecations,
 
             -- Raw stored size of event_data (bytes) for performance modelling
             octet_length(e.event_data) AS event_data_length,
@@ -309,8 +311,28 @@ def main_jobevent_service(*, db=None, since=None, until=None, row_limit=_DEFAULT
             uj.started as job_started
 
         FROM main_jobevent e
+        -- Record fields as jsonb and project them with #>> '{{}}' above to
+        -- preserve the old ->> text semantics for non-scalar values. The root
+        -- guard fast-paths canonical AWX objects and preserves the old ->/->>
+        -- tolerance of valid non-object roots (including SQL NULL) instead of
+        -- letting jsonb_to_record error. strpos skips the replace() copy when
+        -- no \\u escape is present.
         CROSS JOIN LATERAL (
-            SELECT replace(e.event_data, '\\u', '\\u005cu')::jsonb AS event_data
+            SELECT *
+            FROM jsonb_to_record(
+                CASE WHEN left(e.event_data, 1) = '{{'
+                          OR left(ltrim(e.event_data, E' \\t\\n\\r'), 1) = '{{'
+                     THEN CASE WHEN strpos(e.event_data, '\\u') > 0
+                               THEN replace(e.event_data, '\\u', '\\u005cu')
+                               ELSE e.event_data
+                          END
+                     ELSE '{{}}'
+                END::jsonb
+            ) AS x(
+                task_action jsonb, resolved_action jsonb, resolved_role jsonb,
+                duration jsonb, start jsonb, "end" jsonb, task_uuid jsonb,
+                ignore_errors jsonb, res jsonb
+            )
         ) AS ed
         LEFT JOIN main_unifiedjob uj ON uj.id = e.job_id
         WHERE {where_clause}
