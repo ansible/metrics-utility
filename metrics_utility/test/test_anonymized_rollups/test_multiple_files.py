@@ -23,10 +23,9 @@ import shutil
 
 from datetime import datetime
 
-import pandas as pd
 import pytest
 
-from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data
+from metrics_utility.test.test_anonymized_rollups.helpers import compute_anonymized_rollup_from_raw_data, create_csv_file
 from metrics_utility.test.test_anonymized_rollups.test_credentials_anonymized_rollup import credentials
 from metrics_utility.test.test_anonymized_rollups.test_events_modules_anonymized_rollups import events
 from metrics_utility.test.test_anonymized_rollups.test_execution_environments_anonymized_rollups import execution_environments
@@ -586,31 +585,6 @@ def _validate_jobs_by_ansible_version(result):
         f'jobs_by_launch_type={total_jobs_by_launch_type}, jobs_by_ansible_version={total_jobs_by_ansible_version}, '
         f'statistics={result["statistics"]["rollup_period_jobs_total"]}'
     )
-
-
-def create_csv_file(data_list, csv_path):
-    """
-    Create a CSV file from a list of dictionaries.
-
-    Args:
-        data_list: List of dictionaries to convert to CSV
-        csv_path: Path where to save the CSV file
-
-    Returns:
-        The path to the created CSV file, or None if data_list is empty
-    """
-    # Create directory if it doesn't exist
-    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-
-    # Skip creating CSV for empty data
-    if not data_list:
-        return None
-
-    # Convert list of dicts to DataFrame then to CSV
-    df = pd.DataFrame(data_list)
-    df.to_csv(csv_path, index=False, encoding='utf-8')
-
-    return csv_path
 
 
 def test_multiple_csv_files_concatenation(cleanup_test_data):
