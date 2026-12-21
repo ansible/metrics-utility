@@ -2,6 +2,7 @@
 
 ## 0.8.0dev
 
+- Renewal Guidance: count lifecycle counters once per host metric, include deleted ephemeral hosts, distinguish observed rolling peaks from upper estimates, and support periods shorter than the ephemeral window (AAP-88193).
 - fix CCSPv2 `merge_json_sets` / `combine_json_values` crash on nested dict facts (AAP-101848)
 - remove django-ansible-base dependency
 - remove unused `kubernetes` dependency
