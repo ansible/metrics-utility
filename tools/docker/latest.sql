@@ -8767,7 +8767,6 @@ CREATE INDEX main_team_member_role_id_a2f93dc9 ON public.main_team USING btree (
 --
 
 CREATE INDEX main_team_modified_by_id_9af533cd ON public.main_team USING btree (modified_by_id);
-
 --
 -- Name: main_team_organization_id_8b31bbc1; Type: INDEX; Schema: public; Owner: awx
 --
@@ -9079,7 +9078,6 @@ CREATE INDEX main_workfl_identif_efdfe8_idx ON public.main_workflowjobnode USING
 --
 
 CREATE INDEX main_workflowapproval_approved_or_denied_by_id_bb3eae41 ON public.main_workflowapproval USING btree (approved_or_denied_by_id);
-
 --
 -- Name: main_workflowapproval_workflow_approval_template_id_b87dda8a; Type: INDEX; Schema: public; Owner: awx
 --
