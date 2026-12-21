@@ -50,6 +50,33 @@ CSV_SHEETS = {
     ],
 }
 
+# Column dtypes for CSV reads. pandas infers types independently per file, so a
+# numeric-looking text key such as host_name "001" can become int64 in one batch
+# and string in another, preventing cross-batch merges. Integer IDs use nullable
+# Int64 so blank IDs stay null instead of becoming float64; textual merge keys
+# and their source fields use string so values (including leading zeros) are
+# preserved exactly. The mapping must be applied at read time: casting after
+# inference cannot recover leading zeros or IDs already rounded through float.
+CSV_DTYPES = {
+    'job_remote_id': 'Int64',
+    'host_remote_id': 'Int64',
+    'job_template_remote_id': 'Int64',
+    'inventory_remote_id': 'Int64',
+    'organization_remote_id': 'Int64',
+    'project_remote_id': 'Int64',
+    'organization_name': 'string',
+    'inventory_name': 'string',
+    'job_template_name': 'string',
+    'host_name': 'string',
+    'original_host_name': 'string',
+    'ansible_host_variable': 'string',
+    'install_uuid': 'string',
+    'task_action': 'string',
+    'resolved_action': 'string',
+    'role': 'string',
+    'resolved_role': 'string',
+}
+
 
 class Base:
     """Abstract base class for billing data extractors.
@@ -148,7 +175,7 @@ class Base:
         """
 
         if os.path.exists(os.path.join(temp_dir, f'{file_name}.csv')):
-            return pd.read_csv(os.path.join(temp_dir, f'{file_name}.csv'), encoding='utf-8')
+            return pd.read_csv(os.path.join(temp_dir, f'{file_name}.csv'), encoding='utf-8', dtype=CSV_DTYPES)
         else:
             return pd.DataFrame([{}])
 

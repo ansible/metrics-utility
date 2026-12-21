@@ -8,6 +8,7 @@ import tempfile
 
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 
 from metrics_utility.automation_controller_billing.extract.base import Base, _safe_extract
@@ -116,6 +117,119 @@ class TestCsvEnabled:
         ext.enabled_set = None
         # main_jobevent maps to sheets not in optional_sheets → False
         assert ext.csv_enabled('main_jobevent') is False
+
+
+# ---------------------------------------------------------------------------
+# build_data_batch
+# ---------------------------------------------------------------------------
+
+
+class TestBuildDataBatch:
+    INTEGER_ID_COLUMNS = [
+        'job_remote_id',
+        'host_remote_id',
+        'job_template_remote_id',
+        'inventory_remote_id',
+        'organization_remote_id',
+        'project_remote_id',
+    ]
+    TEXT_COLUMNS = [
+        'organization_name',
+        'job_template_name',
+        'host_name',
+        'original_host_name',
+        'ansible_host_variable',
+        'install_uuid',
+        'task_action',
+        'resolved_action',
+        'role',
+        'resolved_role',
+        'inventory_name',
+    ]
+
+    def _extractor(self):
+        return Base({'ship_path': '/data', 'optional_sheets': None})
+
+    def _write_csv(self, directory, content):
+        directory.mkdir()
+        (directory / 'job_host_summary.csv').write_text(content, encoding='utf-8')
+
+    def test_integer_ids_have_stable_nullable_dtypes_across_batches(self, tmp_path):
+        full_dir = tmp_path / 'full'
+        blank_dir = tmp_path / 'blank'
+        self._write_csv(
+            full_dir,
+            'job_remote_id,host_remote_id,job_template_remote_id,inventory_remote_id,'
+            'organization_remote_id,project_remote_id,host_name\n'
+            '1,2,3,4,5,6,host-a\n'
+            '7,8,9,10,11,12,host-b\n',
+        )
+        self._write_csv(
+            blank_dir,
+            'job_remote_id,host_remote_id,job_template_remote_id,inventory_remote_id,'
+            'organization_remote_id,project_remote_id,host_name\n'
+            '13,,,,,,host-c\n',
+        )
+
+        extractor = self._extractor()
+        full = extractor.build_data_batch(str(full_dir), 'job_host_summary')
+        blank = extractor.build_data_batch(str(blank_dir), 'job_host_summary')
+
+        for column in self.INTEGER_ID_COLUMNS:
+            assert full[column].dtype == pd.Int64Dtype()
+            assert blank[column].dtype == pd.Int64Dtype()
+
+        assert full[self.INTEGER_ID_COLUMNS].values.tolist() == [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]]
+        assert blank['job_remote_id'].tolist() == [13]
+        for column in self.INTEGER_ID_COLUMNS[1:]:
+            assert blank[column].isna().all()
+
+    def test_integer_ids_accept_legacy_float_formatted_tokens(self, tmp_path):
+        legacy_dir = tmp_path / 'legacy_float_ids'
+        self._write_csv(
+            legacy_dir,
+            'job_remote_id,host_remote_id,job_template_remote_id,inventory_remote_id,'
+            'organization_remote_id,project_remote_id,host_name\n'
+            '8.0,8.0,8.0,8.0,8.0,8.0,host-a\n'
+            ',,,,,,host-b\n',
+        )
+
+        result = self._extractor().build_data_batch(str(legacy_dir), 'job_host_summary')
+
+        assert result['host_name'].tolist() == ['host-a', 'host-b']
+        for column in self.INTEGER_ID_COLUMNS:
+            assert result[column].dtype == pd.Int64Dtype()
+            pd.testing.assert_series_equal(
+                result[column],
+                pd.Series([8, pd.NA], name=column, dtype='Int64'),
+            )
+
+    def test_textual_keys_keep_string_dtype_and_exact_values(self, tmp_path):
+        numeric_dir = tmp_path / 'numeric'
+        mixed_dir = tmp_path / 'mixed'
+        header = ','.join(self.TEXT_COLUMNS) + '\n'
+        numeric_rows = ''.join(','.join([value] * len(self.TEXT_COLUMNS)) + '\n' for value in ('001', '123'))
+        mixed_rows = numeric_rows + ','.join(['server-a'] * len(self.TEXT_COLUMNS)) + '\n'
+        self._write_csv(numeric_dir, header + numeric_rows)
+        self._write_csv(mixed_dir, header + mixed_rows)
+
+        extractor = self._extractor()
+        numeric = extractor.build_data_batch(str(numeric_dir), 'job_host_summary')
+        mixed = extractor.build_data_batch(str(mixed_dir), 'job_host_summary')
+
+        # Each CSV omits most mapped columns, which also verifies that pandas
+        # ignores dtype entries for columns absent from a given file.
+        for column in self.TEXT_COLUMNS:
+            assert numeric[column].dtype == pd.StringDtype()
+            assert mixed[column].dtype == pd.StringDtype()
+            assert numeric[column].tolist() == ['001', '123']
+            assert mixed[column].tolist() == ['001', '123', 'server-a']
+
+    def test_missing_csv_keeps_existing_empty_frame_behavior(self, tmp_path):
+        result = self._extractor().build_data_batch(str(tmp_path), 'job_host_summary')
+
+        assert result.empty
+        assert list(result.columns) == []
 
 
 # ---------------------------------------------------------------------------
