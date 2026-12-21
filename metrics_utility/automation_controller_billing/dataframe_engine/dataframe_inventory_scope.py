@@ -23,7 +23,7 @@ def serial_from_facts(canonical_facts):
         return None
     if pd.isnull(facts.get('ansible_product_serial')) or pd.isnull(facts.get('ansible_machine_id')):
         return None
-    return facts.get('ansible_product_serial', '') + '/' + facts.get('ansible_machine_id', '')
+    return str(facts.get('ansible_product_serial', '')) + '/' + str(facts.get('ansible_machine_id', ''))
 
 
 # dataframe for main_host
