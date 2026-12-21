@@ -41,6 +41,7 @@ def test_command(cleanup):
         },
     )
 
+    workbook = None
     try:
         # test workbook is openable with the lib we're creating it with
         workbook = openpyxl.load_workbook(filename=file_path)
@@ -50,4 +51,19 @@ def test_command(cleanup):
         assert len(transform_sheet(sheet.to_dict())) > 0
 
     finally:
-        workbook.close()
+        if workbook is not None:
+            workbook.close()
+
+
+def test_load_failure_is_not_masked_by_close(monkeypatch):
+    """A failed load_workbook must propagate its own error, not UnboundLocalError."""
+
+    def fail_load(*args, **kwargs):
+        raise OSError('workbook unreadable')
+
+    import sys
+
+    monkeypatch.setattr(openpyxl, 'load_workbook', fail_load)
+    monkeypatch.setattr(sys.modules[__name__], 'run_build_int', lambda *args, **kwargs: None)
+    with pytest.raises(OSError, match='workbook unreadable'):
+        test_command(None)
