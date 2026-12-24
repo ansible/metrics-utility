@@ -28,7 +28,7 @@ class ExtractorS3(Base):
 
         Args:
             date: :class:`datetime.date` identifying the day partition in S3.
-            collections: Required collector names to extract from each archive.
+            collections: Required collector names used to filter archive names.
             optional: List of additional collector names to include if present.
 
         Yields:
@@ -37,7 +37,7 @@ class ExtractorS3(Base):
         """
         # Read tarball in memory in batches
         logger.debug(f'{self.LOG_PREFIX} Processing {date}')
-        s3_paths = self.fetch_partition_paths(date, collections)
+        s3_paths = self.fetch_partition_paths(date, collections, optional)
 
         for s3_path in s3_paths:
             with tempfile.TemporaryDirectory(prefix='automation_controller_billing_data_') as temp_dir:
@@ -50,18 +50,18 @@ class ExtractorS3(Base):
                 except Exception as e:
                     logger.exception(f'{self.LOG_PREFIX} ERROR: Extracting {s3_path} failed with {e}')
 
-    def fetch_partition_paths(self, date, collections):
+    def fetch_partition_paths(self, date, collections, optional=None):
         """List and filter S3 keys in the date partition.
 
         Args:
             date: :class:`datetime.date` used to construct the S3 prefix.
-            collections: Requested collector names, or None for all.
+            collections: Requested collector names used to filter archive names, or None for all.
+            optional: Additional collector names used to filter archive names.
 
         Returns:
-            Candidate archive keys. A filename alone cannot identify every
-            collection in a mixed archive.
+            ``.tar.gz`` archive keys with known-unrequested collectors removed.
         """
         prefix = self.get_path_prefix(date)
         paths = self.s3_handler.list_files(prefix)
 
-        return self.filter_tarball_paths(paths, collections)
+        return self.filter_tarball_paths(paths, collections, optional)
