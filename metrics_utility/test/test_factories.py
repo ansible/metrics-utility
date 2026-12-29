@@ -11,6 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from openpyxl import Workbook
+
 from metrics_utility.automation_controller_billing.dataframe_engine.dataframe_collection_status import (
     DataframeCollectionStatus,
 )
@@ -149,6 +151,19 @@ class TestReportSaverFactory:
         factory = ReportSaverFactory(ship_target='ftp', extra_params=_saver_params(tmp_path))
         with pytest.raises(NotSupportedFactory):
             factory.create()
+
+
+class TestReportSaverDirectory:
+    @pytest.mark.parametrize('destination', ['report.xlsx', 'reports/2026/12/report.xlsx'])
+    def test_save_relative_destination(self, tmp_path, monkeypatch, destination):
+        monkeypatch.chdir(tmp_path)
+        saver = ReportSaverDirectory({'report_spreadsheet_destination_path': destination})
+        assert not saver.report_exist()
+
+        saver.save(Workbook())
+
+        assert (tmp_path / destination).is_file()
+        assert saver.report_exist()
 
 
 # ---------------------------------------------------------------------------
