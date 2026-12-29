@@ -33,6 +33,7 @@ class ReportSaverDirectory:
             report_spreadsheet: A rendered spreadsheet with a ``save`` method.
         """
         # Create the dir structure for the final report
-        os.makedirs(os.path.dirname(self.report_spreadsheet_destination_path), exist_ok=True)
+        # dirname is empty when the destination is only a filename
+        os.makedirs(os.path.dirname(self.report_spreadsheet_destination_path) or '.', exist_ok=True)
 
         report_spreadsheet.save(self.report_spreadsheet_destination_path)
