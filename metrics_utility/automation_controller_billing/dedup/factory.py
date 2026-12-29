@@ -37,7 +37,7 @@ class Factory:  # DedupFactory
                 combination of deduplicator and report_type is not supported.
         """
         deduplicator = self.extra_params['deduplicator']
-        report_type = self.extra_params['report_type']
+        report_type = self.extra_params.get('report_type')
 
         kwargs = {
             'dataframes': self.dataframes,

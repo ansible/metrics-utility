@@ -122,6 +122,13 @@ class TestReportFactory:
         with pytest.raises(NotSupportedFactory):
             factory.create()
 
+    def test_missing_type_raises(self):
+        extra = _ccsp_extra_params()
+        del extra['report_type']
+        factory = ReportFactory(dataframes={}, extra_params=extra)
+        with pytest.raises(NotSupportedFactory):
+            factory.create()
+
 
 # ---------------------------------------------------------------------------
 # ReportSaver factory
@@ -195,6 +202,10 @@ class TestDataframeFactory:
         engines = DataframeFactory(None, None, params).create()
 
         assert engines['main_host'].dates() == [since, datetime.date(2024, 2, 29), until]
+
+    def test_missing_type_raises(self):
+        with pytest.raises(NotSupportedFactory):
+            DataframeFactory(None, None, {}).create()
 
     def test_ccsp_returns_expected_engines(self):
         result = _df_factory('CCSP').create()

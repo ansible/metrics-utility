@@ -142,6 +142,14 @@ class TestDedupFactory:
         with pytest.raises(NotSupportedFactory, match='Unknown report type: UNSUPPORTED'):
             factory.create()
 
+    def test_create_missing_report_type(self, mock_dataframes, base_extra_params):
+        """Test that a missing report type raises the documented exception."""
+        del base_extra_params['report_type']
+        factory = Factory(mock_dataframes, base_extra_params)
+
+        with pytest.raises(NotSupportedFactory, match='Unknown report type: None'):
+            factory.create()
+
     def test_create_unsupported_deduplicator(self, mock_dataframes, base_extra_params):
         """Test that unsupported deduplicator raises exception."""
         base_extra_params['deduplicator'] = 'unsupported'
