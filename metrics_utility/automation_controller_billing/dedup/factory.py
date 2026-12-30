@@ -36,8 +36,11 @@ class Factory:  # DedupFactory
             :exc:`~metrics_utility.exceptions.NotSupportedFactory`: If the
                 combination of deduplicator and report_type is not supported.
         """
-        deduplicator = self.extra_params['deduplicator']
         report_type = self.extra_params.get('report_type')
+        if report_type is None:
+            raise NotSupportedFactory('Report type is missing')
+
+        deduplicator = self.extra_params['deduplicator']
 
         kwargs = {
             'dataframes': self.dataframes,
