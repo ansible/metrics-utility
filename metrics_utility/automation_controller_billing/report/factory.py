@@ -29,7 +29,7 @@ class Factory:  # ReportFactory
             :exc:`~metrics_utility.exceptions.NotSupportedFactory`: For unknown
                 report types.
         """
-        report_type = self.extra_params['report_type']
+        report_type = self.extra_params.get('report_type')
 
         if report_type == 'CCSP':
             return ReportCCSP(self.dataframes, self.extra_params)

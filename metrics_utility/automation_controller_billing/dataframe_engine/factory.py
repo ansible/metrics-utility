@@ -33,7 +33,7 @@ class Factory:  # DataframeFactory
         Raises:
             :exc:`~metrics_utility.exceptions.NotSupportedFactory`: For unknown report types.
         """
-        report_type = self.extra_params['report_type']
+        report_type = self.extra_params.get('report_type')
 
         kwargs = {
             'extractor': self.extractor,
